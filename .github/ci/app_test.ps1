@@ -37,6 +37,16 @@ $sys | ConvertTo-Json -Depth 3
 $runs = Invoke-RestMethod "http://127.0.0.1:8765/api/runs"
 $runs | ConvertTo-Json -Depth 3
 if (-not ($runs | ConvertTo-Json -Depth 5 | Select-String "ci-test")) { Write-Host "the run isn't listed"; exit 1 }
+Write-Host "== stream rotation: the trained test run takes its turn on the Watch screen"
+$ciRun = (Get-ChildItem (Join-Path $App "runs") -Directory -Filter "ci-test*" | Select-Object -First 1).Name
+$rot = Invoke-RestMethod -Method Post -ContentType "application/json" -Body (@{ runs = @($ciRun); minutes = 1 } | ConvertTo-Json) "http://127.0.0.1:8765/api/stream/rotation"
+Start-Sleep -Seconds 8
+$sess = Invoke-RestMethod "http://127.0.0.1:8765/api/session"
+$st = Invoke-RestMethod "http://127.0.0.1:8765/api/stream"
+Write-Host "rotation: now=$($st.rotation.now) session=$($sess.kind) running=$($sess.running) error=$($sess.error)"
+Invoke-RestMethod -Method Post -ContentType "application/json" -Body '{"stop": true}' "http://127.0.0.1:8765/api/stream/rotation" | Out-Null
+if (-not $st.rotation.running -or $sess.kind -ne "watch" -or $sess.error) { Write-Host "rotation didn't start the AI"; exit 1 }
+
 Write-Host "== stop it the way the Start menu shortcut does"
 $p = Start-Process $lnk.TargetPath -ArgumentList "`"$App\windows\launcher.pyw`" stop --yes" -PassThru
 $p.WaitForExit()

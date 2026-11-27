@@ -26,6 +26,16 @@ def recipe_name(game_dir: Path) -> str | None:
         return None
 
 
+def combos(game_dir: Path | None) -> list[list[str]] | None:
+    """The controls the AI chooses from, when a game defines its own (e.g. Mario Kart: always on the gas)."""
+    if not game_dir:
+        return None
+    try:
+        return json.loads((game_dir / "scenario.json").read_text()).get("game_learner_combos")
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
 # ------------------------------------------------------------------ recipes
 
 class MarioKartLaps(gym.Wrapper):

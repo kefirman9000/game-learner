@@ -1,5 +1,50 @@
 {
-  "reward": {"variables": {}},
-  "done": {"variables": {}},
-  "game_learner_recipe": "mario_kart_laps"
+  "reward": {
+    "variables": {}
+  },
+  "done": {
+    "variables": {}
+  },
+  "game_learner_recipe": "mario_kart_laps",
+  "game_learner_combos": [
+    [
+      "B"
+    ],
+    [
+      "B",
+      "LEFT"
+    ],
+    [
+      "B",
+      "RIGHT"
+    ],
+    [
+      "B",
+      "R",
+      "LEFT"
+    ],
+    [
+      "B",
+      "R",
+      "RIGHT"
+    ],
+    [
+      "B",
+      "A"
+    ],
+    [
+      "B",
+      "A",
+      "LEFT"
+    ],
+    [
+      "B",
+      "A",
+      "RIGHT"
+    ],
+    [],
+    [
+      "Y"
+    ]
+  ]
 }

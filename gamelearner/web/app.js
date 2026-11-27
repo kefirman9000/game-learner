@@ -885,6 +885,12 @@ pages.live = async () => {
       <div class="stack">
         <div class="card"><div class="chart-head"><h2>What viewers see</h2><div class="legend" id="liveStats"></div></div>
           <div class="screen" id="lvScreen" style="aspect-ratio:16/9"><div class="empty" id="lvEmpty">Pick what to stream on the right. The preview starts by itself.</div></div></div>
+        <div class="card"><h2>Take turns</h2><p class="small muted" style="margin:-4px 0 8px">Each AI you tick plays its game for a few minutes, then the next one takes over. The stream stays connected through every switch. Starting something on Watch or Play yourself ends the rotation. You can also switch games by hand there while live, and the stream follows.</p>
+          <div class="stack" id="rotList" style="max-height:180px;overflow:auto">${(st.rotatable || []).map(r =>
+            `<label class="check"><input type="checkbox" value="${esc(r.name)}" ${(st.rotation.runs || []).includes(r.name) ? 'checked' : ''}><div>${esc(r.label)}<span>${esc(r.name)}</span></div></label>`).join('') || '<div class="small muted">No trained AIs yet. Train one first.</div>'}</div>
+          <div class="row wrap" style="margin-top:8px"><label class="field">Each plays for <select id="rotMin">${[3, 5, 10, 15, 30, 60].map(m => `<option value="${m}" ${m === (st.rotation.minutes || 10) ? 'selected' : ''}>${m} min</option>`).join('')}</select></label>
+            <span class="spacer"></span><button class="btn hidden" id="rotSkip">Next game ⏭</button><button class="btn hidden" id="rotStop">Stop rotation</button><button class="btn primary" id="rotStart">Start rotation</button></div>
+          <div class="small muted" id="rotState"></div></div>
         <div class="card"><h2>Using OBS instead?</h2><p class="small muted" style="margin:-4px 0 8px">Add a <b>Browser Source</b> in OBS with this address (1280 × 720), then press <b>Start for OBS</b>. It keeps running after you leave this page. Game audio is not sent to OBS this way; use the app's sound with OBS's desktop audio.</p>
           <div class="row"><input type="text" readonly value="http://127.0.0.1:8765/broadcast" style="flex:1" id="obsUrl"><button class="btn" id="copyObs">Copy</button><button class="btn" id="lvObs">Start for OBS</button></div></div>
       </div>
@@ -958,6 +964,16 @@ pages.live = async () => {
   $('#lvSrc').addEventListener('click', (e) => { if (e.target.closest('.choice') && !e.target.closest('a')) api.get('/api/stream').then(follow).catch(() => {}); });
   $('#lvObs').onclick = () => { obs = true; start('obs'); toast('Running for OBS. It keeps going after you leave this page; stop it here with End stream.'); };
   $('#lvGo').onclick = () => start('server');
+  const pickSource = (v) => { $$('#lvSrc .choice').forEach(x => x.classList.toggle('on', x.dataset.v === v)); };
+  $('#rotStart').onclick = async () => {
+    const runs = $$('#rotList input:checked').map(i => i.value);
+    try {
+      await api.post('/api/stream/rotation', { runs, minutes: +$('#rotMin').value });
+      pickSource('session'); toast('Rotation started. The first game is loading.'); setTimeout(poll, 1500);
+    } catch (e) { fail(e); }
+  };
+  $('#rotStop').onclick = async () => { await api.post('/api/stream/rotation', { stop: true }); poll(); };
+  $('#rotSkip').onclick = async () => { await api.post('/api/stream/rotation', { skip: true }); setTimeout(poll, 1500); };
   $('#lvStop').onclick = async () => { await api.post('/api/stream/stop'); obs = false; hidePreview('Stream ended.'); poll(); };
   const poll = async () => {
     const s = await api.get('/api/stream').catch(() => null); if (!s) return; G.stream = s;
@@ -971,6 +987,14 @@ pages.live = async () => {
     $('#liveStats').innerHTML = s.live ? `<span>${s.quality} · ${s.frames.toLocaleString()} frames${onAir ? ' sent' : ''}</span>` : '';
     $('#lvErr').innerHTML = s.error ? `<div class="callout bad">${esc(s.error)}</div>` : '';
     $('#lvLog').textContent = (s.log || []).join('\n') || 'Nothing yet.';
+    const rot = s.rotation || {};
+    $('#rotStart').textContent = rot.running ? 'Restart with these' : 'Start rotation';
+    $('#rotStop').classList.toggle('hidden', !rot.running); $('#rotSkip').classList.toggle('hidden', !rot.running);
+    const lbl = (n) => (s.rotatable || []).find(r => r.name === n)?.label || n;
+    $('#rotState').innerHTML = rot.running
+      ? `Now playing: <b>${esc(lbl(rot.now))}</b> · next: ${esc(lbl(rot.next))} in ${duration(rot.next_in)}${rot.error ? ` · <span style="color:var(--bad)">${esc(rot.error)}</span>` : ''}`
+      : '';
+    if (rot.running && chosen() !== 'session') pickSource('session');
     if (s.live) showPreview();
     if (!onAir && !starting) follow(s);  // start the preview as soon as the picked source is ready
     return s;
@@ -978,7 +1002,7 @@ pages.live = async () => {
   // leaving the page: a preview that isn't on air or feeding OBS stops, and so does a game kept only for it
   G.cleanup.push(() => {
     const s = G.stream || {};
-    if (s.live && !s.to_server && !obs) {
+    if (s.live && !s.to_server && !obs && !(s.rotation && s.rotation.running)) {
       api.post('/api/stream/stop');
       if (s.source === 'session' && !location.hash.match(/^#\/(watch|play)/)) api.post('/api/session/stop');
     }

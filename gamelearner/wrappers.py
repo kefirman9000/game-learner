@@ -89,10 +89,10 @@ def button_combos(buttons: list, allow_start: bool) -> list[list[str]]:
 class ButtonCombos(gym.ActionWrapper):
     """Turns 'press any of 4,096 button patterns' into ~20-30 useful choices."""
 
-    def __init__(self, env, allow_start: bool):
+    def __init__(self, env, allow_start: bool, combos: list[list[str]] | None = None):
         super().__init__(env)
         buttons = env.unwrapped.buttons
-        self.combos = button_combos(buttons, allow_start)
+        self.combos = combos or button_combos(buttons, allow_start)
         self._masks = []
         for combo in self.combos:
             mask = np.zeros(env.action_space.n, dtype=np.int8)
@@ -261,9 +261,10 @@ def build_env(cfg: dict, rank: int = 0, log_path: str | None = None, step_offset
 
     env = make_base_env(cfg["game"], cfg.get("state"))
     from . import games, recipes
-    env = recipes.wrap(env, games.CUSTOM_DIR / cfg["game"] if games.is_custom(cfg["game"]) else None)
+    game_dir = games.CUSTOM_DIR / cfg["game"] if games.is_custom(cfg["game"]) else None
+    env = recipes.wrap(env, game_dir)
     env = FrameTap(env)
-    env = ButtonCombos(env, allow_start=cfg["allow_start"])
+    env = ButtonCombos(env, allow_start=cfg["allow_start"], combos=recipes.combos(game_dir))
     env = FrameSkip(env, n=cfg.get("frame_skip", 4))
     mode = cfg["reward"]
     if mode in ("game", "both"):

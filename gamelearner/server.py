@@ -631,6 +631,7 @@ def api_exports(name):
 def api_watch():
     b = request.json or {}
     run = run_path(b["run"])
+    rotation.stop()  # you took over the Watch screen
     s = sessions.replace(WatchSession(run, b.get("model", "best"), bool(b.get("deterministic")),
                                       float(b.get("speed", 1))))
     return jsonify(s.status())
@@ -640,6 +641,7 @@ def api_watch():
 def api_play():
     b = request.json or {}
     game = games.resolve_game(b["game"])
+    rotation.stop()
     s = sessions.replace(PlaySession(game, b.get("state") or None))
     return jsonify(s.status())
 
@@ -797,6 +799,13 @@ def api_stream_status():
     st["platforms"] = {k: {"name": v[0], "url": v[1]} for k, v in broadcast.PLATFORMS.items()}
     st["active_training"] = any_training()
     st["session"] = sessions.status().get("kind")
+    st["rotation"] = rotation.status()
+    st["rotatable"] = []
+    for r in list_runs():
+        if (r / "models").is_dir() and any((r / "models").glob("*.zip")):
+            cfg = read_json(r / "config.json", {}) or {}
+            st["rotatable"].append({"name": r.name, "game": cfg.get("game"),
+                                    "label": cfg.get("label") or pretty_title(cfg.get("game") or "")})
     return jsonify(st)
 
 
@@ -827,6 +836,82 @@ def api_stream_start():
             abort(400, "Paste your stream key first. You'll find it in your site's live-streaming dashboard.")
     broadcaster.start({**cfg, "source": source}, sessions, run_dir, to_server=(mode == "server"))
     return jsonify(broadcaster.status())
+
+
+class Rotation:
+    """Takes turns: each chosen AI plays its game on the Watch screen for a few minutes.
+
+    The stream (source "Watch / Play screen") just follows whatever is on that screen, so it
+    stays connected through every switch.
+    """
+
+    def __init__(self):
+        self.runs: list[str] = []
+        self.minutes = 10.0
+        self.index = -1
+        self.next_at = 0.0
+        self.running = False
+        self.error: str | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self, runs: list[str], minutes: float):
+        self.stop()
+        self.runs = [r for r in runs if (RUNS_DIR / r / "models").is_dir()
+                     and any((RUNS_DIR / r / "models").glob("*.zip"))]
+        if not self.runs:
+            abort(400, "Pick at least one trained AI (a run that has saved a brain).")
+        self.minutes = max(1.0, float(minutes))
+        self.index, self.error, self.running = -1, None, True
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def skip(self):
+        self.next_at = 0
+
+    def stop(self):
+        self.running = False
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=3)
+        self._thread = None
+
+    def _loop(self):
+        while not self._stop.is_set():
+            if time.time() >= self.next_at:
+                self.index = (self.index + 1) % len(self.runs)
+                name = self.runs[self.index]
+                try:
+                    sessions.replace(WatchSession(run_path(name), "best"))
+                    self.error = None
+                except Exception as e:  # skip a broken run instead of stopping the show
+                    self.error = f"Couldn't start {name}: {e}"
+                self.next_at = time.time() + self.minutes * 60
+            self._stop.wait(0.5)
+
+    def status(self):
+        if not self.running:
+            return {"running": False}
+        now = self.runs[self.index] if self.index >= 0 else None
+        nxt = self.runs[(self.index + 1) % len(self.runs)] if self.runs else None
+        return {"running": True, "runs": self.runs, "minutes": self.minutes, "now": now, "next": nxt,
+                "next_in": max(0, int(self.next_at - time.time())), "error": self.error}
+
+
+rotation = Rotation()
+
+
+@app.post("/api/stream/rotation")
+def api_stream_rotation():
+    b = request.json or {}
+    if b.get("stop"):
+        rotation.stop()
+    elif b.get("skip"):
+        rotation.skip()
+    else:
+        rotation.start(b.get("runs") or [], b.get("minutes", 10))
+    return jsonify(rotation.status())
 
 
 @app.post("/api/stream/source")

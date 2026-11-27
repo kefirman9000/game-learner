@@ -1,5 +1,30 @@
 {
-  "reward": {"variables": {}},
-  "done": {"variables": {}},
-  "game_learner_recipe": "pokemon_progress"
+  "reward": {
+    "variables": {}
+  },
+  "done": {
+    "variables": {}
+  },
+  "game_learner_recipe": "pokemon_progress",
+  "game_learner_combos": [
+    [],
+    [
+      "UP"
+    ],
+    [
+      "DOWN"
+    ],
+    [
+      "LEFT"
+    ],
+    [
+      "RIGHT"
+    ],
+    [
+      "A"
+    ],
+    [
+      "B"
+    ]
+  ]
 }
