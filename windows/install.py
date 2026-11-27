@@ -181,10 +181,14 @@ def main():
     # ---------------------------------------------------------------- 2. Python
     step(2, "Setting up Game Learner's own Python")
     UV = uv()
-    if py_check("import sys") != 0:
+    # the official python.org build the .bat downloaded (its python.exe is signed by the PSF)
+    base = Path(os.environ.get("GL_PY") or HOME / "python312" / "python.exe")
+    cfg = APP / ".venv" / "pyvenv.cfg"
+    if py_check("import sys") != 0 or not cfg.exists() or str(base.parent).lower() not in cfg.read_text().lower():
         shutil.rmtree(APP / ".venv", ignore_errors=True)
-        if run([UV, "venv", "--seed", "--python", PY_VERSION, APP / ".venv"]) != 0 or not PY.exists():
-            fail("Couldn't create Game Learner's Python environment. Check your internet connection and run setup again.")
+        if run([base, "-m", "venv", APP / ".venv"]) != 0 or not PY.exists():
+            fail("Couldn't create Game Learner's Python environment. If your antivirus quarantined a python.exe, "
+                 "restore it (it's the official python.org build) and run setup again.")
     say("Python ready.", "green")
 
     # ---------------------------------------------------------------- 3. libraries
