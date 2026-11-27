@@ -77,6 +77,8 @@ class Broadcaster:
         self.sessions = None
         self.size = QUALITY["720p"][:2]
         self.audio_sock = None  # local socket ffmpeg reads game audio from
+        self.t0 = 0.0
+        self.clock = threading.Event()
 
     # ------------------------------------------------------------ control
     def start(self, cfg: dict, sessions, run_dir: Path | None, to_server=True):
@@ -87,6 +89,9 @@ class Broadcaster:
         self._game_frame, self._side, self._chart = None, {}, []
         self.log.clear()
         self.running = True
+        # video and audio are both timed from the moment ffmpeg takes the first frame
+        self.t0 = time.time()
+        self.clock = threading.Event()
         w, h, rate = QUALITY.get(cfg.get("quality", "720p"), QUALITY["720p"])
         self.size = (w, h)
         if run_dir and cfg.get("source") == "training":
@@ -209,11 +214,12 @@ class Broadcaster:
             return
         conn.settimeout(None)
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        while self.running and not self.clock.wait(0.2):  # start with the video's clock
+            pass
         hub_q, hub_session = None, None
-        chunk_s = 0.02
-        per = int(48000 * chunk_s)
+        rate = 48000
         pending = np.zeros((0, 2), np.int16)
-        nxt = time.time()
+        sent = 0  # samples, counted on the same clock as the video
         try:
             while self.running:
                 s = self.sessions.current if (self.sessions and self.cfg.get("source") == "session") else None
@@ -223,19 +229,19 @@ class Broadcaster:
                     hub_session, hub_q = s, (s.audio.subscribe() if s else None)
                 while hub_q:
                     pending = np.concatenate([pending, hub_q.popleft()])
-                if len(pending) > 48000 // 2:  # never fall more than half a second behind
-                    pending = pending[-per * 4:]
-                out = pending[:per]
-                pending = pending[per:]
-                if len(out) < per:
-                    out = np.concatenate([out, np.zeros((per - len(out), 2), np.int16)])
+                if len(pending) > rate // 8:  # never let game sound lag the picture by more than ~0.1 s
+                    pending = pending[-rate // 20:]
+                need = int((time.time() - self.t0 + 0.02) * rate) - sent
+                if need <= 0:
+                    time.sleep(0.005)
+                    continue
+                out = pending[:need]
+                pending = pending[need:]
+                if len(out) < need:  # nothing playing (or the game is slower than real time): silence
+                    out = np.concatenate([out, np.zeros((need - len(out), 2), np.int16)])
                 conn.sendall(out.tobytes())
-                nxt += chunk_s
-                d = nxt - time.time()
-                if d > 0:
-                    time.sleep(d)
-                else:
-                    nxt = time.time()
+                sent += need
+                time.sleep(0.01)
         except (OSError, ValueError):
             pass
         finally:
@@ -310,17 +316,28 @@ class Broadcaster:
         period = 1 / fps
         nxt = time.time()
         last_preview = 0.0
+        sent = 0
         while self.running:
             frame = self.compose()
+            # ffmpeg times video by frame count, so if drawing fell behind, repeat this frame
+            # to keep the video clock on real time (otherwise it slowly drifts from the audio)
+            due = int((time.time() - self.t0) * fps) + 1 if self.clock.is_set() else 1
+            n = min(max(1, due - sent), fps)  # catch up gradually (at most a second's worth per pass)
             if self.proc:
                 try:
-                    self.proc.stdin.write(frame.tobytes())
+                    data = frame.tobytes()
+                    for _ in range(n):
+                        self.proc.stdin.write(data)
+                    if not self.clock.is_set():  # ffmpeg is up and reading: start the shared clock now
+                        self.t0 = time.time() - 1 / fps
+                        self.clock.set()
                 except (BrokenPipeError, OSError, ValueError):
                     if self.running:
                         self.error = self.error or "Lost the connection to the streaming server."
                     self.running = False
                     break
-            self.frames_sent += 1
+            sent += n
+            self.frames_sent += n
             now = time.time()
             if now - last_preview > 0.1:
                 last_preview = now

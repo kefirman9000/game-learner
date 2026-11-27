@@ -143,7 +143,7 @@ class PcmPlayer {
         for (let i = 0; i < n; i++) { L[i] = pcm[2 * i] / 32768; R[i] = pcm[2 * i + 1] / 32768; }
         const src = this.ctx.createBufferSource(); src.buffer = ab; src.connect(this.gain);
         const now = this.ctx.currentTime;
-        if (this.t < now + 0.03 || this.t > now + 0.4) this.t = now + 0.08; // keep ~80ms of buffer, resync on drift
+        if (this.t < now + 0.02 || this.t > now + 0.15) this.t = now + 0.05; // ~50 ms of buffer; never lag the picture by more than ~0.15 s
         src.start(this.t); this.t += ab.duration;
       }
     } catch (e) { /* stopped */ }
