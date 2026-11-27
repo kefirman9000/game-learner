@@ -142,6 +142,11 @@ Prefer OBS? Add a **Browser Source** with `http://localhost:8765/broadcast`
 - **Don't train two runs at once.** Each one uses every CPU core.
 
 ## Troubleshooting
+- **My antivirus flagged a file:** Game Learner contains no PowerShell or
+  hidden scripts any more; the shortcuts run its own Python
+  (`pythonw.exe windows\launcher.pyw`). If an antivirus still quarantines
+  something, it's a false positive on an unsigned download. You can check every
+  file on GitHub, and report it to your antivirus as a false positive.
 - **"Engine didn't start":** Start menu → **Stop Game Learner engine**, then open
   it again. If it still fails, run `Install Game Learner.bat` again to repair.
 - **My ROM shows "Learns by exploring" but the game is supported:** it's a

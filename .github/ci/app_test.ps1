@@ -17,19 +17,21 @@ $run = (Get-ChildItem (Join-Path $App "runs") -Directory -Filter "ci-test*" | Se
 Get-ChildItem -Recurse $run | Select-Object -ExpandProperty FullName | Select-Object -First 40
 if (-not (Get-ChildItem -Recurse $run -Filter *.mp4)) { Write-Host "no milestone video was recorded"; exit 1 }
 
-Write-Host "== start the app like the Desktop shortcut"
-$Log = Join-Path $App "server.log"
-Start-Process cmd.exe -WindowStyle Hidden -WorkingDirectory $App `
-    -ArgumentList "/c `"`"$Py`" `"$App\learner.py`" gui --no-browser >> `"$Log`" 2>&1`""
-$ok = $false
-for ($i = 0; $i -lt 90; $i++) {
-    Start-Sleep -Seconds 1
-    try { $sys = Invoke-RestMethod -TimeoutSec 2 "http://127.0.0.1:8765/api/system"; $ok = $true; break } catch { }
-}
-Get-Content $Log -ErrorAction SilentlyContinue
-if (-not $ok) { Write-Host "app didn't start"; exit 1 }
+Write-Host "== start the app the way the Desktop shortcut does (pythonw + launcher.pyw)"
+$lnk = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Game Learner.lnk"))
+Write-Host "shortcut: $($lnk.TargetPath) $($lnk.Arguments)"
+$p = Start-Process $lnk.TargetPath -ArgumentList "$($lnk.Arguments) --no-window" -WorkingDirectory $lnk.WorkingDirectory -PassThru
+$p.WaitForExit()
+Get-Content (Join-Path $App "server.log") -ErrorAction SilentlyContinue
+if ($p.ExitCode -ne 0) { Write-Host "launcher exited with $($p.ExitCode)"; exit 1 }
+$sys = Invoke-RestMethod -TimeoutSec 10 "http://127.0.0.1:8765/api/system"
 $sys | ConvertTo-Json -Depth 3
 $runs = Invoke-RestMethod "http://127.0.0.1:8765/api/runs"
 $runs | ConvertTo-Json -Depth 3
 if (-not ($runs | ConvertTo-Json -Depth 5 | Select-String "ci-test")) { Write-Host "the run isn't listed"; exit 1 }
+Write-Host "== stop it the way the Start menu shortcut does"
+$p = Start-Process $lnk.TargetPath -ArgumentList "`"$App\windows\launcher.pyw`" stop --yes" -PassThru
+$p.WaitForExit()
+Start-Sleep -Seconds 2
+try { Invoke-RestMethod -TimeoutSec 3 "http://127.0.0.1:8765/api/system" | Out-Null; Write-Host "engine still running after stop"; exit 1 } catch { }
 Write-Host "APP OK"

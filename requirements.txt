@@ -9,4 +9,6 @@ matplotlib>=3.7
 tensorboard>=2.14
 flask>=3.0
 numpy
+psutil
+pywin32; sys_platform == "win32"
 pillow

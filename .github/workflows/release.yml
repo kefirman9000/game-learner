@@ -66,13 +66,12 @@ jobs:
         with:
           name: release-files
           path: release
-      - name: Unzip and run setup (Windows PowerShell 5.1, like a normal PC)
-        shell: powershell
+      - name: Unzip and run setup (the .bat a user double-clicks)
+        shell: cmd
         run: |
-          $zip = (Get-ChildItem release\*.zip).FullName
-          Expand-Archive $zip "$env:RUNNER_TEMP\unzipped"
-          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\unzipped\game-learner\windows\install.ps1" -Unattended
-          if ($LASTEXITCODE -ne 0) { Get-Content "$env:LOCALAPPDATA\GameLearner\install.log" -Tail 80; exit 1 }
+          powershell -NoProfile -Command "Expand-Archive (Get-ChildItem release\*.zip).FullName $env:RUNNER_TEMP\unzipped"
+          call "%RUNNER_TEMP%\unzipped\game-learner\Install Game Learner.bat" --unattended
+          if errorlevel 1 (type "%LOCALAPPDATA%\GameLearner\install.log" & exit /b 1)
       - name: Train briefly and open the app
         shell: powershell
         run: |

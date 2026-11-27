@@ -6,7 +6,7 @@
 3. The first install takes 5–15 minutes and downloads about 500 MB (about 3 GB with an NVIDIA GPU).
 4. Open **Game Learner** from your Desktop or Start menu.
 
-Runs natively on Windows: no Linux/WSL, no administrator rights, no restarts or BIOS changes.
+Runs natively on Windows: no Linux/WSL, no PowerShell scripts, no administrator rights, no restarts or BIOS changes.
 
 Already installed? Use the **Update available** button in the app's sidebar, or run `Install Game Learner.bat` from this download to update or repair. Games and runs from older (WSL-based) versions are brought over automatically when possible.
 

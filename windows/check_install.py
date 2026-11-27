@@ -4,7 +4,7 @@ import importlib
 import sys
 
 ok = True
-for mod in ("stable_retro", "stable_baselines3", "torch", "cv2", "flask", "imageio_ffmpeg", "matplotlib"):
+for mod in ("stable_retro", "stable_baselines3", "torch", "cv2", "flask", "imageio_ffmpeg", "matplotlib", "psutil", "win32com.client"):
     try:
         importlib.import_module(mod)
         print(f"      ok  {mod}")

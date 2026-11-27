@@ -148,22 +148,15 @@ def apply(log=print) -> dict:
 
 
 def _refresh_windows_launcher(log):
-    """Keep the Desktop shortcut's scripts current too (they live on the Windows side)."""
+    """Keep the Desktop / Start menu shortcuts current (older versions used PowerShell launchers)."""
     try:
-        if os.name == "nt":  # native install: the scripts sit one folder above the app
-            dest = APP.parent
-        else:
-            from .server import windows_home
-            home = windows_home()
-            if not home:
-                return
-            dest = home / "AppData" / "Local" / "GameLearner"
-        if dest.exists() and (dest / "launch.ps1").exists():
-            for f in ("launch.ps1", "stop.ps1", "uninstall.ps1", "icon.ico"):
-                if (APP / "windows" / f).exists():
-                    shutil.copy2(APP / "windows" / f, dest / f)
+        if os.name == "nt":
+            r = subprocess.run([sys.executable, str(APP / "windows" / "shortcuts.py")],
+                               capture_output=True, text=True, timeout=60)
+            if r.returncode != 0:
+                log("(Couldn't refresh the shortcuts: " + r.stderr[-300:] + ")")
     except Exception as e:  # never fail an update over this
-        log(f"(Couldn't refresh the Windows shortcut scripts: {e})")
+        log(f"(Couldn't refresh the shortcuts: {e})")
 
 
 def restart_server(delay=1.0):
