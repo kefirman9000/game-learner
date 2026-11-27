@@ -68,15 +68,17 @@ echo "::endgroup::"
 
 echo "::group::Runtime DLL check"
 deps() { x86_64-w64-mingw32-objdump -p "$1" | awk '/DLL Name/ {print $3}'; }
+: > all-deps.txt
 for f in "$SRC/stable_retro/_retro.pyd" "$SRC"/stable_retro/cores/*_libretro.dll; do
-  echo "$(basename "$f"): $(deps "$f" | tr '\n' ' ')"
+  d="$(deps "$f" | tr '\n' ' ')"
+  echo "$(basename "$f"): $d"
+  echo "$d" | tr ' ' '\n' >> all-deps.txt
 done
 # ship the mingw runtime DLLs any of them still need, next to the engine
 for dll in libwinpthread-1.dll libgcc_s_seh-1.dll libstdc++-6.dll; do
-  if deps "$SRC/stable_retro/_retro.pyd" | grep -qi "$dll" || \
-     for c in "$SRC"/stable_retro/cores/*_libretro.dll; do deps "$c"; done | grep -qi "$dll"; then
-    found="$(find /usr/lib/gcc/x86_64-w64-mingw32 "$MINGW" -name "$dll" 2>/dev/null | grep -i posix | head -1)"
-    [ -n "$found" ] || found="$(find /usr/lib/gcc/x86_64-w64-mingw32 "$MINGW" -name "$dll" 2>/dev/null | head -1)"
+  if grep -qix "$dll" all-deps.txt; then
+    found="$(find "$MINGW" /usr/lib/gcc/x86_64-w64-mingw32 -name "$dll" 2>/dev/null | sort | head -1 || true)"
+    [ -n "$found" ] || { echo "can't find $dll to bundle"; exit 1; }
     echo "bundling $dll from $found"
     cp "$found" "$SRC/stable_retro/"
   fi
