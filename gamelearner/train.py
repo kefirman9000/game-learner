@@ -220,6 +220,31 @@ def train_run(run: Path, extra_steps: int | None = None):
         raise
 
 
+def _study_recordings(run: Path, cfg: dict, model):
+    """Before practising, copy the player's recordings for this game (see demos.py)."""
+    import json as _json
+    from . import demos
+    from .wrappers import button_combos
+    metas = sorted(demos.game_dir(cfg["game"]).glob("*.json"))
+    if not metas:
+        return
+    buttons = _json.loads(metas[0].read_text())["buttons"]
+    combos = button_combos(buttons, cfg["allow_start"])
+    write_status(run, state="studying")
+
+    def log(msg):
+        print(msg, flush=True)
+        media.journal(run, msg)
+    try:
+        result = demos.pretrain(model, cfg["game"], combos, log=log)
+    except Exception as e:  # never lose the run over this; it just starts from scratch
+        log(f"Couldn't learn from your recordings ({e}); starting from scratch instead.")
+        return
+    if result:
+        cfg["demo_study"] = result
+        (run / "config.json").write_text(_json.dumps(cfg, indent=2))
+
+
 def _train(run: Path, extra_steps: int | None):
     import torch
     from stable_baselines3 import PPO
@@ -263,6 +288,8 @@ def _train(run: Path, extra_steps: int | None):
                     n_steps=128, batch_size=256, n_epochs=4, learning_rate=2.5e-4,
                     clip_range=0.1, ent_coef=0.01, vf_coef=0.5, gamma=0.99, gae_lambda=0.95,
                     tensorboard_log=str(run / "tensorboard"))
+        if cfg.get("learn_from_demos"):
+            _study_recordings(run, cfg, model)
 
     stats_path = run / "logs" / "train_stats.csv"
     if not stats_path.exists():

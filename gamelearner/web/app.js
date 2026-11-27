@@ -84,13 +84,13 @@ const SYS = { Snes: 'SNES', GbAdvance: 'GBA', GameBoy: 'Game Boy', GbColor: 'GB 
   Sms: 'Master System', GameGear: 'Game Gear', PCEngine: 'PC Engine', Atari2600: 'Atari 2600', N64: 'N64', NintendoDs: 'DS', '32x': '32X' };
 const sysOf = (g) => { const b = (g || '').replace(/-v\d+$/, '').replace(/-Custom$/, ''); const s = b.split('-').pop(); return SYS[s] || s; };
 function stateBadge(st) {
-  const m = { running: ['green', 'Training', true], starting: ['blue', 'Starting', true], recording: ['violet', 'Recording a milestone', true],
+  const m = { running: ['green', 'Training', true], starting: ['blue', 'Starting', true], studying: ['blue', 'Studying your play', true], recording: ['violet', 'Recording a milestone', true],
     stopping: ['amber', 'Stopping', true], saving: ['amber', 'Saving', true], finished: ['', 'Finished'], stopped: ['', 'Stopped'],
     crashed: ['red', 'Stopped unexpectedly'], error: ['red', 'Error'], new: ['', 'Not started'] }[st] || ['', st];
   return `<span class="badge ${m[0]}">${m[2] ? '<i class="pulse"></i>' : ''}${m[1]}</span>`;
 }
 const runLabel = (r) => `${r.config?.label || prettyGame(r.game)} · ${new Date(r.created * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${new Date(r.created * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
-const isActive = (st) => ['running', 'starting', 'recording', 'stopping', 'saving'].includes(st);
+const isActive = (st) => ['running', 'starting', 'studying', 'recording', 'stopping', 'saving'].includes(st);
 
 /* ---------------------------------------------------------------- global state */
 const G = { system: null, runs: [], games: [], cleanup: [] };
@@ -282,7 +282,8 @@ pages.train = async (gameArg) => {
         <div class="stack"><select id="game">${gl.map(g => `<option value="${esc(g.game)}" ${g === sel ? 'selected' : ''}>${esc(g.title)} (${esc(sysOf(g.game))})</option>`).join('')}</select>
         <div id="gameInfo" class="small muted"></div></div></div>
       <div class="form-sec"><div class="lbl"><b><span class="step-num">2</span>Starting point</b><p>Where every attempt begins.</p></div>
-        <div class="stack"><select id="state"></select><div id="stateHint" class="small muted"></div></div></div>
+        <div class="stack"><select id="state"></select><div id="stateHint" class="small muted"></div>
+          <label class="check" id="demoRow"><input type="checkbox" id="useDemos"><div><b>Copy my play first</b><span id="demoInfo"></span></div></label></div></div>
       <div class="form-sec"><div class="lbl"><b><span class="step-num">3</span>Goal</b><p>What counts as doing well.</p></div>
         <div class="choice-grid" id="goal">
           <div class="choice on" data-v="auto"><b>Automatic</b><span>Score if the game has one, otherwise exploring.</span></div>
@@ -329,6 +330,11 @@ pages.train = async (gameArg) => {
       .concat(g.user_states.map(s => [s, `${s} (yours)`])).concat(g.builtin_states.map(s => [s, s]));
     $('#state').innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
     $('#stateHint').innerHTML = `<a href="#/play/${encodeURIComponent(g.game)}">Play it yourself</a> to save your own starting point (e.g. the first level).`;
+    const secs = g.demo_seconds || 0;
+    $('#useDemos').disabled = !secs; $('#useDemos').checked = secs >= 60;
+    $('#demoInfo').innerHTML = secs
+      ? `Before practising, it studies your ${duration(secs)} of recorded play for this game and starts out copying you. 15–30 minutes of play works best.`
+      : `Record yourself on <a href="#/play/${encodeURIComponent(g.game)}">Play it yourself</a> (turn on <b>Record for the AI</b>) and it can start by copying you instead of mashing buttons.`;
   };
   const updateEta = () => {
     const steps = +$('#len .on').dataset.v, n = +$('#envs').value;
@@ -343,7 +349,7 @@ pages.train = async (gameArg) => {
     const body = {
       game: $('#game').value, state: $('#state').value || null, reward: $('#goal .on').dataset.v,
       steps: +$('#len .on').dataset.v, n_envs: +$('#envs').value, max_steps: +$('#maxSteps').value,
-      name: null,
+      name: null, learn_from_demos: $('#useDemos').checked,
       rec: { milestones: $('#rMile').checked, every: +$('#rEvery').value, clip_seconds: +$('#rLen').value,
         best_catches: $('#rBest').checked, timelapse: $('#rTl').checked, timelapse_every: +$('#rTlEvery').value,
         live_view: $('#rLive').checked, overlay: ov },
@@ -743,6 +749,9 @@ pages.play = async (gameArg) => {
       <span class="spacer"></span><button class="btn primary big" id="pStart">▶ Start</button><button class="btn big hidden" id="pStop">■ Stop</button></div></div>
     <div class="stage"><div class="screen" id="pScreen" tabindex="0"><div class="empty">Press Start, then click the game to use the keyboard.<br>Gamepads work too.</div></div>
       <div class="stack">
+        <div class="card"><h2>Teach the AI</h2><p class="small muted" style="margin-top:-6px">While this is on, the AI's view and your buttons are saved so a new training run can start by copying you.</p>
+          <div class="row"><button class="btn" id="pDemo" disabled><i class="rec-dot"></i>Record for the AI</button><span class="small muted" id="pDemoInfo"></span></div>
+          <div class="tiny" style="margin-top:6px"><a href="#" id="pDemoDel">Delete my recordings for this game</a></div></div>
         <div class="card"><h2>Save a starting point</h2><p class="small muted" style="margin-top:-6px">The AI will begin every attempt from this exact moment.</p>
           <div class="row"><input type="text" id="pName" value="start" style="flex:1"><button class="btn primary" id="pSave" disabled>Save here</button></div></div>
         <div class="card"><div class="row wrap"><button class="btn" id="pRec" disabled><i class="rec-dot"></i>Record</button>
@@ -791,7 +800,7 @@ pages.play = async (gameArg) => {
   G.cleanup.push(() => { window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku); cancelAnimationFrame(raf); sound.stop();
     if (live && !keepSession()) api.post('/api/session/stop'); });
   const setLive = (on) => {
-    live = on; ['pSave', 'pRec', 'pReset', 'pThumb'].forEach(id => $('#' + id).disabled = !on);
+    live = on; ['pSave', 'pRec', 'pReset', 'pThumb', 'pDemo'].forEach(id => $('#' + id).disabled = !on);
     $('#pStart').classList.toggle('hidden', on); $('#pStop').classList.toggle('hidden', !on);
   };
   $('#pStart').onclick = async () => {
@@ -825,10 +834,29 @@ pages.play = async (gameArg) => {
   $('#pThumb').onclick = async () => { await api.post('/api/session/control', { thumbnail: true }); toast('Cover image updated.'); $('#pScreen').focus(); };
   hookSoundButton();
   $('[data-seg="pspeed"]').addEventListener('change', () => live && api.post('/api/session/control', { speed: +segVal(main, 'pspeed') }));
+  const showDemo = (s) => {
+    const on = !!(s && s.demo);
+    $('#pDemo').classList.toggle('recording', on);
+    $('#pDemo').innerHTML = on ? '<i class="rec-dot"></i>Stop recording for the AI' : '<i class="rec-dot"></i>Record for the AI';
+    $('#pDemoInfo').textContent = s && s.kind === 'play' ? `${duration(s.demo_total_seconds || 0)} recorded for this game` : '';
+  };
+  $('#pDemo').onclick = async () => {
+    const s = await api.get('/api/session');
+    const r = await api.post('/api/session/control', { demo: !s.demo }).catch(fail);
+    showDemo(r); $('#pScreen').focus();
+    if (r && r.demo) toast('Recording for the AI. Play the way you want it to play: it copies your habits, good and bad.');
+  };
+  $('#pDemoDel').onclick = async (e) => {
+    e.preventDefault();
+    if (!confirm('Delete all your recordings for this game? Runs that already learned from them keep what they learned.')) return;
+    await api.del(`/api/games/${encodeURIComponent($('#pGame').value)}/demos`).catch(fail);
+    toast('Recordings deleted.');
+  };
   every(1000, async () => {
     if (!live) return;
     const s = await api.get('/api/session').catch(() => null);
     if (s && s.error) { fail(s.error); setLive(false); }
+    if (s) showDemo(s);
   });
 };
 

@@ -142,7 +142,7 @@ def run_summary(run: Path) -> dict:
     cfg = read_json(run / "config.json", {})
     st = read_json(run / "status.json", {}) or {}
     state = st.get("state", "new")
-    if state in ("starting", "running", "recording", "stopping", "saving") and not pid_alive(st.get("pid")):
+    if state in ("starting", "studying", "running", "recording", "stopping", "saving") and not pid_alive(st.get("pid")):
         state = "crashed" if state not in ("stopping", "saving") else "stopped"
     rows = media.read_episodes(str(run))
     recent = rows[-50:]
@@ -203,7 +203,7 @@ def start_training_process(run: Path, extra_steps: int | None = None):
 def any_training() -> str | None:
     for run in list_runs():
         s = run_summary(run)
-        if s["state"] in ("starting", "running", "recording", "stopping", "saving"):
+        if s["state"] in ("starting", "studying", "running", "recording", "stopping", "saving"):
             return run.name
     return None
 
@@ -529,7 +529,7 @@ def api_resume(name):
 @app.delete("/api/runs/<name>")
 def api_delete_run(name):
     run = run_path(name)
-    if run_summary(run)["state"] in ("starting", "running", "recording"):
+    if run_summary(run)["state"] in ("starting", "studying", "running", "recording"):
         abort(409, "Stop training before deleting.")
     shutil.rmtree(run)
     return jsonify(ok=True)
