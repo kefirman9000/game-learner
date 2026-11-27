@@ -723,7 +723,7 @@ pages.watch = async (runName) => {
     if (r && r.saved) toast(`Clip saved. <a href="#/recordings/${r.run}">Open recordings</a>`);
   };
   every(500, () => live && poll());
-  G.cleanup.push(() => { sound.stop(); if (live && !(G.stream && G.stream.live && G.stream.source === 'session')) api.post('/api/session/stop'); });
+  G.cleanup.push(() => { sound.stop(); if (live && !keepSession()) api.post('/api/session/stop'); });
 };
 
 /* ================================================================ PLAY */
@@ -789,7 +789,7 @@ pages.play = async (gameArg) => {
   };
   padLoop();
   G.cleanup.push(() => { window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku); cancelAnimationFrame(raf); sound.stop();
-    if (live && !(G.stream && G.stream.live && G.stream.source === 'session')) api.post('/api/session/stop'); });
+    if (live && !keepSession()) api.post('/api/session/stop'); });
   const setLive = (on) => {
     live = on; ['pSave', 'pRec', 'pReset', 'pThumb'].forEach(id => $('#' + id).disabled = !on);
     $('#pStart').classList.toggle('hidden', on); $('#pStop').classList.toggle('hidden', !on);
@@ -833,6 +833,9 @@ pages.play = async (gameArg) => {
 };
 
 /* ================================================================ GO LIVE */
+// Leaving Watch / Play keeps the game running if it's on stream, or if you're heading to Go live to stream it.
+const keepSession = () => location.hash.startsWith('#/live') || !!(G.stream && G.stream.live && G.stream.source === 'session');
+
 const KEY_HELP = {
   youtube: 'YouTube Studio → Create → Go live → Stream. Copy the <b>Stream key</b>. (First time? YouTube can take up to 24 h to enable live streaming.)',
   twitch: 'Twitch Creator Dashboard → Settings → Stream. Copy the <b>Primary Stream key</b>.',
@@ -845,7 +848,7 @@ pages.live = async () => {
   const st = await api.get('/api/stream'); G.stream = st;
   const S = st.settings;
   const can = { training: !!st.active_training, session: ['watch', 'play'].includes(st.session) };
-  const srcDefault = st.source || (can.training ? 'training' : 'session');
+  const srcDefault = st.source || (can.session ? 'session' : can.training ? 'training' : 'session');
   main.innerHTML = `<div class="page">
     <div class="page-head"><div class="grow"><h1>Go live</h1>
       <p>Stream to YouTube, Twitch and others while the AI learns. Streaming saves nothing to disk.</p></div>
@@ -853,16 +856,17 @@ pages.live = async () => {
     <div class="grid" style="grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);align-items:start">
       <div class="stack">
         <div class="card"><div class="chart-head"><h2>What viewers see</h2><div class="legend" id="liveStats"></div></div>
-          <div class="screen" id="lvScreen" style="aspect-ratio:16/9"><div class="empty">Press <b>Preview</b> to see the broadcast without going live.</div></div></div>
-        <div class="card"><h2>Using OBS instead?</h2><p class="small muted" style="margin:-4px 0 8px">Add a <b>Browser Source</b> in OBS with this address (1280 × 720), then press Preview here. Game audio is not sent to OBS this way; use the app's sound with OBS's desktop audio.</p>
-          <div class="row"><input type="text" readonly value="http://127.0.0.1:8765/broadcast" style="flex:1" id="obsUrl"><button class="btn" id="copyObs">Copy</button></div></div>
+          <div class="screen" id="lvScreen" style="aspect-ratio:16/9"><div class="empty" id="lvEmpty">Pick what to stream on the right. The preview starts by itself.</div></div></div>
+        <div class="card"><h2>Using OBS instead?</h2><p class="small muted" style="margin:-4px 0 8px">Add a <b>Browser Source</b> in OBS with this address (1280 × 720), then press <b>Start for OBS</b>. It keeps running after you leave this page. Game audio is not sent to OBS this way; use the app's sound with OBS's desktop audio.</p>
+          <div class="row"><input type="text" readonly value="http://127.0.0.1:8765/broadcast" style="flex:1" id="obsUrl"><button class="btn" id="copyObs">Copy</button><button class="btn" id="lvObs">Start for OBS</button></div></div>
       </div>
       <div class="card"><div class="stack">
         <h2>1 · What to stream</h2>
         <div class="choice-grid" id="lvSrc" style="grid-template-columns:1fr 1fr">
           <div class="choice ${srcDefault === 'training' ? 'on' : ''}" data-v="training"><b>AI training</b><span>${can.training ? 'Game copy #1, sped up, with the learning curve. No game audio (it runs faster than real time).' : 'Nothing is training right now.'}</span></div>
-          <div class="choice ${srcDefault === 'session' ? 'on' : ''}" data-v="session"><b>Watch / Play screen</b><span>${can.session ? 'Real-time, with game audio.' : 'Start something on <a href="#/watch">Watch</a> or <a href="#/play">Play</a> first.'}</span></div>
+          <div class="choice ${srcDefault === 'session' ? 'on' : ''}" data-v="session"><b>Watch / Play screen</b><span>${can.session ? 'Real-time, with game audio.' : 'Start something on <a href="#/watch">Watch</a> or <a href="#/play">Play</a>, then click Go live… there.'}</span></div>
         </div>
+        <div class="tiny">Click one to see it in the preview. While you're live, clicking the other switches the stream to it right away.</div>
         <h2 style="margin-top:12px">2 · Where</h2>
         ${seg('platform', Object.entries(st.platforms).map(([k, v]) => [k, v.name]), S.platform)}
         <div class="small muted" id="keyHelp"></div>
@@ -880,8 +884,8 @@ pages.live = async () => {
           <label class="check"><input type="checkbox" id="oThink" ${S.thinking ? 'checked' : ''}><div>"AI is thinking"</div></label>
           <label class="check"><input type="checkbox" id="oBadge" ${S.badge ? 'checked' : ''}><div>LIVE badge</div></label></div>
         <div id="lvErr"></div>
-        <div class="row" style="margin-top:6px"><button class="btn" id="lvPreview">Preview</button><span class="spacer"></span>
-          <button class="btn hidden" id="lvStop">■ Stop</button>
+        <div class="row" style="margin-top:6px"><span class="small muted" id="lvHint">The preview isn't sent anywhere until you press Go live.</span><span class="spacer"></span>
+          <button class="btn big hidden" id="lvStop">■ End stream</button>
           <button class="btn primary big" id="lvGo" style="background:var(--bad);border-color:var(--bad)">● Go live</button></div>
         <div class="callout small">Want to save disk space? Turn off "Milestone videos" and "Training timelapse" when you start training. Streaming doesn't need them.</div>
       </div></div></div>
@@ -897,31 +901,61 @@ pages.live = async () => {
     key: $('#lvKey').value.trim(), quality: segVal(main, 'quality'), fps: +segVal(main, 'fps'),
     title: $('#lvTitle').value, subtitle: $('#lvSub').value, panel: $('#oPanel').checked, chart: $('#oChart').checked,
     thinking: $('#oThink').checked, badge: $('#oBadge').checked });
-  let showing = false;
+  let showing = false, starting = false, obs = false;
+  const chosen = () => $('#lvSrc .on')?.dataset.v || 'training';
+  const available = (src, s) => src === 'training' ? !!s.active_training : ['watch', 'play'].includes(s.session);
   const showPreview = () => { if (showing) return; showing = true; $('#lvScreen').innerHTML = '<img id="lvImg" alt="">'; stream($('#lvImg'), '/api/stream/preview.mjpg?' + Date.now()); };
-  const start = async (mode) => {
+  const hidePreview = (text) => { showing = false; $('#lvScreen').innerHTML = `<div class="empty">${text}</div>`; };
+  const start = async (mode, quiet = false) => {
+    if (starting) return; starting = true;
     try {
       await api.post('/api/stream/start', body(mode));
-      $('#lvKey').value = '';
-      showPreview(); poll();
+      if (mode === 'server') $('#lvKey').value = '';
+      showPreview(); await poll();
       if (mode === 'server') toast('Connecting… your stream usually appears on the site within 10–30 seconds.', '', 8000);
-    } catch (e) { fail(e); }
+    } catch (e) { if (!quiet) fail(e); } finally { starting = false; }
   };
-  $('#lvPreview').onclick = () => start('obs');
+  // the preview follows whatever is picked; while live, picking switches the stream itself
+  const follow = async (s) => {
+    const src = chosen();
+    if (s.live && s.source !== src) {
+      if (!available(src, s)) return;
+      try { await api.post('/api/stream/source', { source: src }); showing = false; showPreview(); } catch (e) { fail(e); }
+    } else if (!s.live) {
+      if (available(src, s)) start('obs', true);
+      else hidePreview(src === 'training' ? 'Nothing is training right now. Start training, or pick the Watch / Play screen.'
+        : 'Nothing is on the Watch or Play screen. Start something there, then click <b>Go live…</b> on that page.');
+    }
+  };
+  $('#lvSrc').addEventListener('click', (e) => { if (e.target.closest('.choice') && !e.target.closest('a')) api.get('/api/stream').then(follow).catch(() => {}); });
+  $('#lvObs').onclick = () => { obs = true; start('obs'); toast('Running for OBS. It keeps going after you leave this page; stop it here with End stream.'); };
   $('#lvGo').onclick = () => start('server');
-  $('#lvStop').onclick = async () => { await api.post('/api/stream/stop'); showing = false; $('#lvScreen').innerHTML = '<div class="empty">Stopped.</div>'; poll(); };
+  $('#lvStop').onclick = async () => { await api.post('/api/stream/stop'); obs = false; hidePreview('Stream ended.'); poll(); };
   const poll = async () => {
     const s = await api.get('/api/stream').catch(() => null); if (!s) return; G.stream = s;
     $('#liveDot').classList.toggle('hidden', !s.live);
     const onAir = s.live && s.to_server;
-    $('#liveState').innerHTML = s.live ? (onAir ? `<span class="badge red"><i class="pulse"></i>LIVE · ${duration(s.seconds)}</span>` : '<span class="badge">Preview only</span>') : '';
-    $('#lvStop').classList.toggle('hidden', !s.live);
+    $('#liveState').innerHTML = s.live ? (onAir ? `<span class="badge red"><i class="pulse"></i>LIVE · ${duration(s.seconds)}</span>` : '<span class="badge">Preview · not live yet</span>') : '';
+    $('#lvStop').classList.toggle('hidden', !(onAir || obs));
     $('#lvGo').classList.toggle('hidden', onAir);
-    $('#liveStats').innerHTML = s.live ? `<span>${s.quality} · ${s.frames.toLocaleString()} frames sent</span>` : '';
+    $('#lvGo').textContent = '● Go live on ' + (st.platforms[plat()]?.name || 'stream');
+    $('#lvHint').textContent = onAir ? 'You are live. Pick a different source above to switch what viewers see.' : "The preview isn't sent anywhere until you press Go live.";
+    $('#liveStats').innerHTML = s.live ? `<span>${s.quality} · ${s.frames.toLocaleString()} frames${onAir ? ' sent' : ''}</span>` : '';
     $('#lvErr').innerHTML = s.error ? `<div class="callout bad">${esc(s.error)}</div>` : '';
     $('#lvLog').textContent = (s.log || []).join('\n') || 'Nothing yet.';
     if (s.live) showPreview();
+    if (!onAir && !starting) follow(s);  // start the preview as soon as the picked source is ready
+    return s;
   };
+  // leaving the page: a preview that isn't on air or feeding OBS stops, and so does a game kept only for it
+  G.cleanup.push(() => {
+    const s = G.stream || {};
+    if (s.live && !s.to_server && !obs) {
+      api.post('/api/stream/stop');
+      if (s.source === 'session' && !location.hash.match(/^#\/(watch|play)/)) api.post('/api/session/stop');
+    }
+  });
+  $('[data-seg="platform"]').addEventListener('change', poll);
   await poll();
   every(2000, poll);
 };

@@ -820,6 +820,22 @@ def api_stream_start():
     return jsonify(broadcaster.status())
 
 
+@app.post("/api/stream/source")
+def api_stream_source():
+    """Switch what's on stream without restarting it (viewers stay connected)."""
+    source = (request.json or {}).get("source", "training")
+    run_dir = None
+    if source == "training":
+        name = any_training()
+        if not name:
+            abort(400, "Nothing is training right now.")
+        run_dir = run_path(name)
+    if not broadcaster.running:
+        abort(400, "The stream isn't running.")
+    broadcaster.switch(source, run_dir)
+    return jsonify(broadcaster.status())
+
+
 @app.post("/api/stream/stop")
 def api_stream_stop():
     broadcaster.stop()

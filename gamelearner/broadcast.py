@@ -123,6 +123,20 @@ class Broadcaster:
             t.start()
             self._threads.append(t)
 
+    def switch(self, source: str, run_dir: Path | None):
+        """Change the source while streaming; the feed and audio loops pick it up on their next pass."""
+        if self.run_dir is not None:
+            try:
+                (self.run_dir / "STREAMING").unlink()
+            except OSError:
+                pass
+        self._game_frame, self._chart = None, []
+        self._side = {}
+        self.run_dir = run_dir
+        if run_dir and source == "training":
+            (run_dir / "STREAMING").write_text("1")
+        self.cfg["source"] = source
+
     def stop(self):
         self.running = False
         if self.run_dir is not None:
