@@ -46,5 +46,22 @@
     [
       "Y"
     ]
+  ],
+  "game_learner_campaign": [
+    "TT-MarioCircuit1",
+    "TT-DonutPlains1",
+    "TT-GhostValley1",
+    "TT-BowserCastle1",
+    "TT-MarioCircuit2",
+    "TT-ChocoIsland1",
+    "TT-GhostValley2",
+    "TT-DonutPlains2",
+    "TT-BowserCastle2",
+    "TT-MarioCircuit3",
+    "TT-KoopaBeach1",
+    "TT-ChocoIsland2",
+    "TT-VanillaLake1",
+    "TT-BowserCastle3",
+    "TT-MarioCircuit4"
   ]
 }

@@ -26,8 +26,9 @@ CLEARS_TO_UNLOCK = 3
 
 def levels_for(game: str) -> list[str]:
     """The game's level order: its built-in order, then the player's own saved starting points."""
-    from .recipes import OVERRIDES
-    order = [s for s in OVERRIDES.get(game, {}).get("campaign", []) if s in games.builtin_states(game)]
+    from .recipes import campaign_for
+    game_dir = games.CUSTOM_DIR / game if games.is_custom(game) else None
+    order = [s for s in campaign_for(game, game_dir) if s in games.builtin_states(game)]
     return order + [s for s in games.user_states(game) if s not in order]
 
 
@@ -108,12 +109,14 @@ class Campaign(gym.Wrapper):
             self.cursor["i"] = (self.cursor["i"] + 1) % len(self.levels)
         self.cleared = False
         self.current = self._pick()
-        self.env.unwrapped.initial_state = self.blobs[self.current]
+        raw = self.env.unwrapped
+        raw.initial_state = raw._gl_level_state = self.blobs[self.current]
+        raw._gl_level = self.current
         return self.env.reset(**kw)
 
     def step(self, action):
         obs, rew, term, trunc, info = self.env.step(action)
-        if info.get("goal"):
+        if info.get("goal") and not info.get("from_checkpoint"):  # a clear from a checkpoint doesn't count
             self.cleared = True
         info = dict(info, level=self.current)
         if (term or trunc) and self.run is not None:

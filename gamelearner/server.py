@@ -305,7 +305,8 @@ def api_games():
             "builtin_states": games.builtin_states(g), "user_states": games.user_states(g),
             "runs": [r.name for r in runs if r.name.startswith(g + "_")], "thumb": thumb,
             "title": pretty_title(g), "demo_seconds": demos.summary(g)["seconds"],
-            "whole_game_levels": len(campaign.levels_for(g)) if recipes.OVERRIDES.get(g, {}).get("campaign") else 0,
+            "whole_game_levels": len(campaign.levels_for(g)) if recipes.campaign_for(g, games.CUSTOM_DIR / g if games.is_custom(g) else None) else 0,
+            "has_recipe": bool(recipes.recipe_for(g, games.CUSTOM_DIR / g if games.is_custom(g) else None)),
         })
     return jsonify(out)
 
@@ -433,7 +434,7 @@ def api_clips(name):
 @app.get("/api/runs/<name>/models")
 def api_models(name):
     d = run_path(name) / "models"
-    names = sorted(p.stem for p in d.glob("*.zip")) if d.exists() else []
+    names = sorted(p.stem for p in d.glob("*.zip") if ".saving" not in p.name) if d.exists() else []
     return jsonify(names)
 
 
@@ -496,6 +497,8 @@ def api_train():
     if whole_game:
         cfg["campaign"] = levels
     cfg["learn_from_demos"] = bool(body.get("learn_from_demos")) and demos.summary(cfg["game"])["seconds"] > 0
+    cfg["practice_hard_parts"] = bool(body.get("practice_hard_parts", True))
+    cfg["brain"] = body.get("brain") or ("large" if whole_game else "standard")
     run = new_run(cfg["game"], cfg, body.get("name") or None)
     start_training_process(run)
     return jsonify(run_summary(run))

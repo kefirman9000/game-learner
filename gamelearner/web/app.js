@@ -306,7 +306,11 @@ pages.train = async (gameArg) => {
         <div id="gameInfo" class="small muted"></div></div></div>
       <div class="form-sec"><div class="lbl"><b><span class="step-num">2</span>Starting point</b><p>Where every attempt begins.</p></div>
         <div class="stack"><select id="state"></select><div id="stateHint" class="small muted"></div>
-          <label class="check" id="demoRow"><input type="checkbox" id="useDemos"><div><b>Copy my play first</b><span id="demoInfo"></span></div></label></div></div>
+          <label class="check" id="demoRow"><input type="checkbox" id="useDemos"><div><b>Copy my play first</b><span id="demoInfo"></span></div></label>
+          <label class="field" style="margin-top:6px">AI brain <select id="brain">
+            <option value="standard">Standard: fast, good for one game or level</option>
+            <option value="large">Large: much better at many levels (whole game), needs a GPU to be quick</option></select></label>
+          <label class="check" id="hardRow"><input type="checkbox" id="practice" checked><div><b>Practise the hard parts</b><span>Some attempts start from the furthest point it has reached so far, so it gets practice where it actually fails instead of replaying the easy start.</span></div></label></div></div>
       <div class="form-sec"><div class="lbl"><b><span class="step-num">3</span>Goal</b><p>What counts as doing well.</p></div>
         <div class="choice-grid" id="goal">
           <div class="choice on" data-v="auto"><b>Automatic</b><span>Score if the game has one, otherwise exploring.</span></div>
@@ -349,11 +353,12 @@ pages.train = async (gameArg) => {
     $('#gameInfo').innerHTML = g.learns_from === 'score'
       ? '✔ This game is supported: the AI can see the in-game score.'
       : 'This game has no score hooked up, so the AI will learn by exploring. Use "Play it yourself" to skip the title screens first.';
-    const opts = (g.whole_game_levels ? [['__campaign__', `Whole game: all ${g.whole_game_levels} levels, unlocking each as it beats the last`]] : [])
+    const opts = (g.whole_game_levels ? [['__campaign__', `Whole game: all ${g.whole_game_levels} ${/Kart/.test(g.game) ? 'tracks' : 'levels'}, unlocking each as it beats the last`]] : [])
       .concat([['', g.builtin_states.length ? 'Game default' : 'Power-on (title screen)']])
       .concat(g.user_states.map(s => [s, `${s} (yours)`])).concat(g.builtin_states.map(s => [s, s]));
     $('#state').innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
     $('#stateHint').innerHTML = `<a href="#/play/${encodeURIComponent(g.game)}">Play it yourself</a> to save your own starting point (e.g. the first level).`;
+    $('#hardRow').classList.toggle('hidden', !g.has_recipe);
     const secs = g.demo_seconds || 0;
     $('#useDemos').disabled = !secs; $('#useDemos').checked = secs >= 60;
     $('#demoInfo').innerHTML = secs
@@ -366,14 +371,16 @@ pages.train = async (gameArg) => {
     const lo = n * (sys.gpu ? 120 : 45), hi = n * (sys.gpu ? 260 : 110);
     $('#eta').textContent = `Rough time on this PC: ${duration(steps / hi)} – ${duration(steps / lo)}${sys.gpu ? ' (GPU: ' + sys.gpu + ')' : ' (no GPU found, CPU only)'}. Uses about ${n} CPU cores.`;
   };
-  $('#game').onchange = updateGame; $('#envs').oninput = updateEta;
+  const pickBrain = () => { $('#brain').value = ($('#state').value === '__campaign__' || sys.gpu) ? 'large' : 'standard'; };
+  $('#game').onchange = () => { updateGame(); pickBrain(); }; $('#envs').oninput = updateEta;
+  $('#state').addEventListener('change', pickBrain); setTimeout(pickBrain);
   updateGame(); updateEta();
   $('#go').onclick = async () => {
     const ov = {}; $$('[data-ov]').forEach(c => ov[c.dataset.ov] = c.checked);
     const body = {
       game: $('#game').value, state: $('#state').value || null, reward: $('#goal .on').dataset.v,
       steps: +$('#len .on').dataset.v, n_envs: +$('#envs').value, max_steps: +$('#maxSteps').value,
-      name: null, learn_from_demos: $('#useDemos').checked,
+      name: null, learn_from_demos: $('#useDemos').checked, practice_hard_parts: $('#practice').checked, brain: $('#brain').value,
       rec: { milestones: $('#rMile').checked, every: +$('#rEvery').value, clip_seconds: +$('#rLen').value,
         best_catches: $('#rBest').checked, timelapse: $('#rTl').checked, timelapse_every: +$('#rTlEvery').value,
         live_view: $('#rLive').checked, overlay: ov },

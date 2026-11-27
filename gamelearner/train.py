@@ -288,12 +288,22 @@ def _train(run: Path, extra_steps: int | None):
     if done_before and latest.exists():
         model = PPO.load(latest, env=venv, device=device)
     else:
-        model = PPO("CnnPolicy", venv, device=device, verbose=0,
+        from .brains import policy_kwargs
+        model = PPO("CnnPolicy", venv, device=device, verbose=0, policy_kwargs=policy_kwargs(cfg.get("brain", "standard")),
                     n_steps=128, batch_size=256, n_epochs=4, learning_rate=2.5e-4,
                     clip_range=0.1, ent_coef=0.01, vf_coef=0.5, gamma=0.99, gae_lambda=0.95,
                     tensorboard_log=str(run / "tensorboard"))
         if cfg.get("learn_from_demos"):
             _study_recordings(run, cfg, model)
+
+    def save_latest():
+        """A brain Watch / Go live can use, written atomically so a reader never sees half a file."""
+        tmp = run / "models" / "latest.saving.zip"
+        model.save(tmp)
+        media.replace_file(tmp, run / "models" / "latest.zip")
+
+    # right away, so a brand-new run can already be watched or streamed (it plays randomly at first)
+    save_latest()
 
     stats_path = run / "logs" / "train_stats.csv"
     if not stats_path.exists():
@@ -310,6 +320,7 @@ def _train(run: Path, extra_steps: int | None):
             self.t0 = time.time()
             self.last_status = 0.0
             self.last_snap = -1
+            self.last_save = time.time()
             self.stopped = False
 
         def total(self):
@@ -329,6 +340,9 @@ def _train(run: Path, extra_steps: int | None):
                 self.stopped = True
                 write_status(run, state="stopping")
                 return False
+            if now - self.last_save > 300:  # fresh brain for Watch / Go live every 5 minutes
+                self.last_save = now
+                save_latest()
             if rec.get("milestones") and total >= self.next_at:
                 self.next_at += self.every
                 self.snapshot(total)

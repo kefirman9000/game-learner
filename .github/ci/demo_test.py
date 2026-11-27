@@ -32,6 +32,7 @@ print("recorded:", demos.summary(GAME))
 
 cfg = make_config(GAME, None, "auto", 2, 200, 1024)
 cfg["learn_from_demos"] = True
+cfg["brain"] = "large"  # also exercises the IMPALA network on Windows
 run = new_run(GAME, cfg, "ci-demo")
 r = subprocess.run([sys.executable, "learner.py", "train-run", str(run), "--steps", "1024"], capture_output=True, text=True)
 print(r.stdout[-3000:], r.stderr[-3000:])

@@ -55,6 +55,13 @@ def combos(game: str, game_dir: Path | None) -> list[list[str]] | None:
     return _scenario(game_dir).get("game_learner_combos")
 
 
+def campaign_for(game: str, game_dir: Path | None) -> list[str]:
+    """The built-in level/track order for whole-game mode, if the game has one."""
+    if game in OVERRIDES:
+        return OVERRIDES[game].get("campaign", [])
+    return _scenario(game_dir).get("game_learner_campaign", [])
+
+
 def recipe_for(game: str, game_dir: Path | None) -> str | None:
     if game in OVERRIDES:
         return OVERRIDES[game].get("recipe")
@@ -68,6 +75,8 @@ class MarioKartLaps(gym.Wrapper):
 
     + 1 for every track checkpoint passed (about one every half second at full speed)
     + 10 for every lap completed, + 20 for finishing the race (5 laps)
+    + 2 for every racer passed, - 2 for every racer that passes it (Grand Prix), and
+      + 5 per place ahead of last at the finish
     - the same amounts for going backwards, so wrong-way driving never pays
     - a small cost for every frame, so faster is always better
     The attempt ends when the race is finished, or if no new checkpoint is reached for 20 seconds.
@@ -81,11 +90,24 @@ class MarioKartLaps(gym.Wrapper):
         d = self.env.unwrapped.data
         return int(d.lookup_value("lap")), int(d.lookup_value("checkpoint"))
 
+    def _place(self, lap, cp):
+        """1st..8th, worked out from every racer's lap and checkpoint (each racer has a 0x100 block)."""
+        mem = self.env.unwrapped.data.memory
+        me, ahead = self._progress(lap, cp), 0
+        for k in range(1, 8):
+            olap = int(mem.extract(0x7E10C1 + k * 0x100, "|u1"))
+            if 120 <= olap <= 140:  # a real racer (Time Trial has none)
+                if self._progress(olap, int(mem.extract(0x7E10C0 + k * 0x100, "|u1"))) > me:
+                    ahead += 1
+        return ahead + 1
+
     def reset(self, **kw):
         obs, info = self.env.reset(**kw)
         self.prev = self._read()
         self.best = self._progress(*self.prev)
         self.since_best = 0
+        self.place = self._place(*self.prev)
+        self.frame = 0
         return obs, info
 
     @staticmethod
@@ -105,6 +127,11 @@ class MarioKartLaps(gym.Wrapper):
         else:                           # reset or a glitch: no reward either way
             r = 0.0
         r -= self.TIME_COST
+        self.frame += 1
+        if self.frame % 8 == 0:  # passing / being passed
+            place = self._place(lap, cp)
+            r += 2.0 * (self.place - place)
+            self.place = place
         self.prev = (lap, cp)
         p = self._progress(lap, cp)
         if p > self.best:
@@ -112,11 +139,12 @@ class MarioKartLaps(gym.Wrapper):
         else:
             self.since_best += 1
         if lap >= self.FINISHED:
-            r += 20.0
+            r += 20.0 + 5.0 * (8 - self._place(lap, cp))
             term = True
+            info = dict(info, goal=True)
         elif self.since_best >= self.PATIENCE:
             trunc = True
-        info = dict(info, lap=max(0, lap - self.FIRST_LAP + 1), checkpoint=cp)
+        info = dict(info, lap=max(0, lap - self.FIRST_LAP + 1), checkpoint=cp, progress=self.best, place=self.place)
         return obs, r, term, trunc, info
 
 
@@ -125,6 +153,7 @@ class PokemonProgress(gym.Wrapper):
 
     + 0.05 for every map tile stepped on for the first time this attempt, + 2 for each new area
     + 1 per party level gained, + 3 per new Pokedex entry caught, + 30 per gym badge
+    + 2 per story event (the game's event flags: Oak's parcel, the Pokedex, beaten trainers...)
     - 5 for blacking out (whole party fainted)
     The attempt ends if nothing new is reached for 3 minutes.
     """
@@ -139,9 +168,11 @@ class PokemonProgress(gym.Wrapper):
         levels = sum(int(v(f"party{i}_level")) for i in range(1, n + 1))
         hp = sum(int(v(f"party{i}_current_hp")) for i in range(1, n + 1))
         owned = sum(bin(int(v(f"owned_{i}"))).count("1") for i in range(19))
+        mem = d.memory
+        events = sum(bin(int(mem.extract(a, "|u1"))).count("1") for a in range(0xD747, 0xD887))
         return {"map": int(v("current_map")), "x": int(v("player_x")), "y": int(v("player_y")),
                 "badges": bin(int(v("badges"))).count("1"), "levels": levels, "hp": hp, "party": n,
-                "owned": owned}
+                "owned": owned, "events": events}
 
     def reset(self, **kw):
         obs, info = self.env.reset(**kw)
@@ -164,6 +195,7 @@ class PokemonProgress(gym.Wrapper):
                 r += max(0, s["levels"] - p["levels"]) * 1.0
             r += max(0, s["owned"] - p["owned"]) * 3.0
             r += max(0, s["badges"] - p["badges"]) * 30.0
+            r += max(0, s["events"] - p["events"]) * 2.0
             if p["hp"] > 0 and s["hp"] == 0 and s["party"]:
                 r -= 5.0
             tile = (s["map"], s["x"], s["y"])
@@ -177,6 +209,8 @@ class PokemonProgress(gym.Wrapper):
             self.prev = s
             info = dict(info, badges=s["badges"], party_levels=s["levels"], places=len(self.maps),
                         tiles=len(self.tiles), caught=s["owned"])
+        info = dict(info, progress=len(self.maps) * 1000 + self.prev["badges"] * 100000 +
+                    self.prev["levels"] * 50 + self.prev["owned"] * 200 + self.prev["events"] * 2000)
         if self.since_new >= self.PATIENCE:
             trunc = True
         return obs, r, term, trunc, info
