@@ -98,6 +98,41 @@ if (-not $wslOk) {
 }
 & wsl.exe --update *> $null
 & wsl.exe --set-default-version 2 *> $null
+
+# WSL can answer --status while the virtual machine side is still off, which makes creating the
+# Linux environment fail later with HCS_E_SERVICE_NOT_AVAILABLE. Check and fix that part here.
+$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+$hypervisorOn = [bool](Get-CimInstance Win32_ComputerSystem).HypervisorPresent
+if (-not $hypervisorOn -and $cpu.VirtualizationFirmwareEnabled -eq $false) {
+    Fail "Virtualization is turned off in your PC's BIOS/UEFI. Restart into the BIOS (usually F2, F10, Del or Esc at startup), turn on 'Intel VT-x' / 'Intel Virtualization Technology' or 'AMD SVM' / 'AMD-V', save, then run setup again."
+}
+$changed = $false
+$vmp = Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -ErrorAction SilentlyContinue
+if ($vmp -and $vmp.State -eq "Disabled") {
+    Say "Turning on Windows' Virtual Machine Platform..."
+    & dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart | Out-Host
+    if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) { Fail "Windows couldn't turn on Virtual Machine Platform. Run Windows Update, then run setup again." }
+    $changed = $true
+}
+$launch = (& bcdedit.exe /enum "{current}" 2>$null | Select-String -Pattern "hypervisorlaunchtype\s+(\S+)").Matches.Groups[1].Value
+if ($launch -and $launch -ne "Auto") {
+    Say "Switching on the Windows hypervisor (it was set to '$launch')..."
+    & bcdedit.exe /set "{current}" hypervisorlaunchtype auto | Out-Null
+    $changed = $true
+}
+if (-not $changed -and -not $hypervisorOn -and $Resume) {
+    Fail "Windows' virtual machine support still isn't running after the restart. Make sure virtualization is enabled in your BIOS/UEFI (Intel VT-x, AMD-V or SVM), then run setup again."
+}
+if ($changed -or -not $hypervisorOn) {
+    # something was just switched on, or is waiting for a restart to take effect
+    $cont = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Resume"
+    New-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce" -Name "GameLearnerSetup" -Value $cont -PropertyType String -Force | Out-Null
+    Say "Virtual machine support is switched on. Windows needs to restart once; setup continues by itself after you sign back in." "Yellow"
+    $r = Read-Host "  Restart now? (Y/N)"
+    Stop-Transcript | Out-Null
+    if ($r -match "^[Yy]") { Restart-Computer -Force }
+    exit 0
+}
 Say "WSL2 is ready." "Green"
 
 # ------------------------------------------------------------------ 2. Linux environment
@@ -135,7 +170,7 @@ if ((Distros) -notcontains $Distro) {
     & wsl.exe --import $Distro $target $img --version 2
     if ($LASTEXITCODE -ne 0) {
         & wsl.exe --install --from-file $img --name $Distro --location $target --no-launch
-        if ($LASTEXITCODE -ne 0) { Fail "Windows couldn't create the Linux environment. Try 'wsl --update' in a terminal, then run setup again." }
+        if ($LASTEXITCODE -ne 0) { Fail "Windows couldn't create the Linux environment. If you saw HCS_E_SERVICE_NOT_AVAILABLE above, virtualization isn't running: turn on Intel VT-x / AMD SVM in your BIOS/UEFI, restart, and run setup again. Otherwise try 'wsl --update' in a terminal, then run setup again." }
     }
     # run as root without the first-run user prompt; keep Windows interop for opening folders
     InDistro "printf '[user]\ndefault=root\n[interop]\nenabled=true\nappendWindowsPath=true\n' > /etc/wsl.conf; [ -f /etc/wsl-distribution.conf ] && sed -i '/^\[oobe\]/,/^\[/{/^command/d}' /etc/wsl-distribution.conf; true" | Out-Null
