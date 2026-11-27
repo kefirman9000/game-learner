@@ -310,6 +310,9 @@ pages.train = async (gameArg) => {
           <label class="field" style="margin-top:6px">AI brain <select id="brain">
             <option value="standard">Standard: fast, good for one game or level</option>
             <option value="large">Large: much better at many levels (whole game), needs a GPU to be quick</option></select></label>
+          <label class="field" style="margin-top:6px">AI eyes <select id="vision">
+            <option value="color112">Sharp: colour, more detail; small enemies stand out (best with a GPU)</option>
+            <option value="gray84">Standard: small black-and-white picture, fastest</option></select></label>
           <label class="check" id="ghostRow"><input type="checkbox" id="ghost" checked><div><b>Race its own best</b><span>Points for being as fast as its fastest time so far at each point of the level or track, and a penalty for being slower. Pushes it to get quicker, not just finish.</span></div></label>
           <label class="check" id="hardRow"><input type="checkbox" id="practice" checked><div><b>Practise the hard parts</b><span>Some attempts start from the furthest point it has reached so far, so it gets practice where it actually fails instead of replaying the easy start.</span></div></label></div></div>
       <div class="form-sec"><div class="lbl"><b><span class="step-num">3</span>Goal</b><p>What counts as doing well.</p></div>
@@ -373,7 +376,7 @@ pages.train = async (gameArg) => {
     const lo = n * (sys.gpu ? 120 : 45), hi = n * (sys.gpu ? 260 : 110);
     $('#eta').textContent = `Rough time on this PC: ${duration(steps / hi)} – ${duration(steps / lo)}${sys.gpu ? ' (GPU: ' + sys.gpu + ')' : ' (no GPU found, CPU only)'}. Uses about ${n} CPU cores.`;
   };
-  const pickBrain = () => { $('#brain').value = ($('#state').value === '__campaign__' || sys.gpu) ? 'large' : 'standard'; };
+  const pickBrain = () => { $('#brain').value = ($('#state').value === '__campaign__' || sys.gpu) ? 'large' : 'standard'; $('#vision').value = sys.gpu ? 'color112' : 'gray84'; };
   $('#game').onchange = () => { updateGame(); pickBrain(); }; $('#envs').oninput = updateEta;
   $('#state').addEventListener('change', pickBrain); setTimeout(pickBrain);
   updateGame(); updateEta();
@@ -382,7 +385,7 @@ pages.train = async (gameArg) => {
     const body = {
       game: $('#game').value, state: $('#state').value || null, reward: $('#goal .on').dataset.v,
       steps: +$('#len .on').dataset.v, n_envs: +$('#envs').value, max_steps: +$('#maxSteps').value,
-      name: null, learn_from_demos: $('#useDemos').checked, practice_hard_parts: $('#practice').checked, race_ghost: $('#ghost').checked, brain: $('#brain').value,
+      name: null, learn_from_demos: $('#useDemos').checked, practice_hard_parts: $('#practice').checked, race_ghost: $('#ghost').checked, brain: $('#brain').value, vision: $('#vision').value,
       rec: { milestones: $('#rMile').checked, every: +$('#rEvery').value, clip_seconds: +$('#rLen').value,
         best_catches: $('#rBest').checked, timelapse: $('#rTl').checked, timelapse_every: +$('#rTlEvery').value,
         live_view: $('#rLive').checked, overlay: ov },

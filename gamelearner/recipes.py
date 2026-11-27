@@ -229,6 +229,8 @@ class MarioWorldProgress(gym.Wrapper):
     - a small cost every frame, so standing around never pays
     - 25 for dying (the attempt ends there)
     - 5 for getting hit (losing a power-up), + 5 for grabbing a mushroom, flower or feather
+    + 2 for defeating an enemy (stomp, spin jump, fireball, shell...), more for chains; a little
+      for coins (from the in-game score: 0.1 per 10 points, at most 5 at once)
     The attempt also ends 15 seconds after the last new progress.
     """
 
@@ -248,7 +250,11 @@ class MarioWorldProgress(gym.Wrapper):
         self.since_best = 0
         self.done_flag = False
         self.powerup = self._mem(0x7E0019)        # 0 small, 1 big, 2 cape, 3 fire
+        self.score = self._score()
         return obs, info
+
+    def _score(self):
+        return self._mem(0x7E0F34, "<u4") & 0xFFFFFF  # in tens of points
 
     def step(self, action):
         obs, _, term, trunc, info = self.env.step(action)
@@ -260,6 +266,10 @@ class MarioWorldProgress(gym.Wrapper):
             self.since_best = 0
         else:
             self.since_best += 1
+        sc = self._score()
+        if sc > self.score and not self.done_flag:   # enemies defeated, coins (not the goal tally)
+            r += min(5.0, 0.1 * (sc - self.score))
+        self.score = sc
         pw = self._mem(0x7E0019)
         if pw != self.powerup:
             r += -5.0 if pw == 0 else 5.0   # a hit always drops Mario to small; anything else is a pick-up

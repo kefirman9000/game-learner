@@ -150,7 +150,10 @@ class AgentPlayer:
         return [(self.combos.describe(i), float(p[i])) for i in order]
 
     def vision(self):
-        return np.asarray(self.obs[0, -1], dtype=np.uint8)  # newest 84x84 frame the AI sees
+        """The newest frame the AI sees (gray: HxW, colour: HxWx3)."""
+        if self.cfg.get("vision") == "color112":
+            return np.ascontiguousarray(np.transpose(self.obs[0, -3:], (1, 2, 0)), dtype=np.uint8)
+        return np.asarray(self.obs[0, -1], dtype=np.uint8)
 
     def step(self, deterministic=False, want_probs=True):
         """One decision. Returns (frames, info, done)."""
@@ -240,7 +243,7 @@ def _study_recordings(run: Path, cfg: dict, model):
         print(msg, flush=True)
         media.journal(run, msg)
     try:
-        result = demos.pretrain(model, cfg["game"], combos, log=log)
+        result = demos.pretrain(model, cfg["game"], combos, log=log, vision=cfg.get("vision", "gray84"))
     except Exception as e:  # never lose the run over this; it just starts from scratch
         log(f"Couldn't learn from your recordings ({e}); starting from scratch instead.")
         return

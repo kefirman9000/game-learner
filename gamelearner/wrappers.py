@@ -237,17 +237,37 @@ class ScoreScale(gym.RewardWrapper):
         return float(np.sign(r) * np.log1p(abs(r)))
 
 
-class Gray84(gym.ObservationWrapper):
-    """The AI sees what DeepMind's Atari agents saw: 84x84 grayscale."""
+VISIONS = {
+    # what DeepMind's Atari agents saw: small and black-and-white; cheap, fine for simple games
+    "gray84": (84, 1),
+    # colour and a bit sharper, so small enemies don't blur into the background
+    "color112": (112, 3),
+}
 
-    def __init__(self, env, size: int = 84):
+
+def eyes(frame: np.ndarray, vision: str = "gray84") -> np.ndarray:
+    """One emulator frame as the AI sees it: (size, size, channels) uint8."""
+    size, ch = VISIONS.get(vision, VISIONS["gray84"])
+    small = cv2.resize(frame, (size, size), interpolation=cv2.INTER_AREA)
+    if ch == 1:
+        return cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)[:, :, None]
+    return small
+
+
+class Eyes(gym.ObservationWrapper):
+    """What the AI sees each step (see VISIONS)."""
+
+    def __init__(self, env, vision: str = "gray84"):
         super().__init__(env)
-        self.size = size
-        self.observation_space = gym.spaces.Box(0, 255, (size, size, 1), np.uint8)
+        self.vision = vision if vision in VISIONS else "gray84"
+        size, ch = VISIONS[self.vision]
+        self.observation_space = gym.spaces.Box(0, 255, (size, size, ch), np.uint8)
 
     def observation(self, obs):
-        gray = cv2.cvtColor(obs, cv2.COLOR_RGB2GRAY)
-        return cv2.resize(gray, (self.size, self.size), interpolation=cv2.INTER_AREA)[:, :, None]
+        return eyes(obs, self.vision)
+
+
+Gray84 = Eyes  # older name
 
 
 def build_env(cfg: dict, rank: int = 0, log_path: str | None = None, step_offset: int = 0,
@@ -290,7 +310,7 @@ def build_env(cfg: dict, rank: int = 0, log_path: str | None = None, step_offset
         from .recorder import TrainingCamera, rec_options
         env = TrainingCamera(env, run_dir, rec_options(cfg), find(env, ButtonCombos),
                              step_offset, cfg.get("n_envs", 1))
-    env = Gray84(env)
+    env = Eyes(env, cfg.get("vision", "gray84"))
     return env
 
 

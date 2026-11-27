@@ -1,8 +1,8 @@
 """Learning from your own play ("demonstrations").
 
 While you play on the Play page with "Record for the AI" on, every decision point (each 4th
-frame, the same rhythm the AI plays at) is saved as the 84x84 grayscale picture the AI would
-see plus the buttons you were holding. Before practising on its own, a new run can first study
+frame, the same rhythm the AI plays at) is saved as a small colour picture (112x112, the
+"sharp" eyes; older recordings were 84x84 black-and-white) plus the buttons you were holding. Before practising on its own, a new run can first study
 these recordings: for each moment it learns to press what you pressed ("behaviour cloning").
 It then starts practice as a rough copy of you instead of from random button mashing.
 """
@@ -28,9 +28,22 @@ def game_dir(game: str) -> Path:
 
 
 def gray84(frame: np.ndarray) -> np.ndarray:
-    """Exactly what the AI sees (wrappers.Gray84)."""
+    """84x84 black-and-white, as the standard eyes see it."""
     gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
     return cv2.resize(gray, (84, 84), interpolation=cv2.INTER_AREA)
+
+
+RECORD_FORMAT = "color112"
+
+
+def to_vision(frames: np.ndarray, stored: str, vision: str) -> np.ndarray | None:
+    """Recorded frames -> (N, H, W, C) as a run with `vision` eyes sees them; None if impossible."""
+    if stored == vision:
+        return frames if frames.ndim == 4 else frames[..., None]
+    if stored == "color112" and vision == "gray84":
+        return np.stack([cv2.resize(cv2.cvtColor(f, cv2.COLOR_RGB2GRAY), (84, 84), interpolation=cv2.INTER_AREA)
+                         for f in frames])[..., None]
+    return None  # black-and-white recordings can't become colour
 
 
 class DemoRecorder:
@@ -56,7 +69,7 @@ class DemoRecorder:
         self.n_frames += 1
         if self.n_frames % FRAME_SKIP:
             return
-        self.frames.append(gray84(frame))
+        self.frames.append(cv2.resize(frame, (112, 112), interpolation=cv2.INTER_AREA))
         self.masks.append(np.asarray(mask, np.int8).copy())
         if len(self.frames) >= FLUSH_EVERY:
             self.flush()
@@ -78,7 +91,7 @@ class DemoRecorder:
         (d / (name + ".json")).write_text(json.dumps({
             "game": self.game, "state": self.state, "buttons": self.buttons,
             "decisions": len(self.frames), "seconds": round(len(self.frames) * FRAME_SKIP / 60, 1),
-            "frame_skip": FRAME_SKIP, "created": time.time()}))
+            "frame_skip": FRAME_SKIP, "format": RECORD_FORMAT, "created": time.time()}))
         self.saved_decisions += len(self.frames)
         self.part += 1
         self.frames, self.masks, self.starts = [], [], [0]
@@ -117,50 +130,90 @@ def _combo_index(held: set[str], combos: list[list[str]]) -> int:
     return best
 
 
-def load_dataset(game: str, combos: list[list[str]]):
-    """All recordings for a game as (obs, actions): obs is (N, 4, 84, 84) uint8 like the AI's input."""
-    d = game_dir(game)
-    obs_parts, act_parts = [], []
-    for meta_path in sorted(d.glob("*.json")) if d.exists() else []:
-        try:
-            meta = json.loads(meta_path.read_text())
-            data = np.load(meta_path.with_suffix(".npz"))
-        except (OSError, json.JSONDecodeError, ValueError):
-            continue
-        frames, masks = data["frames"], data["masks"]
-        buttons = meta["buttons"]
-        starts = set(int(s) for s in data["starts"]) | {0}
-        n = len(frames)
-        # 4-frame stacks, oldest first; zeros before an attempt's first frame (like VecFrameStack)
-        stacked = np.zeros((n, 4, 84, 84), np.uint8)
-        first = 0
-        for i in range(n):
-            if i in starts:
-                first = i
-            for k in range(4):
-                j = i - 3 + k
-                if j >= first:
-                    stacked[i, k] = frames[j]
-        actions = np.array([_combo_index({buttons[b] for b in np.flatnonzero(m) if buttons[b]}, combos)
-                            for m in masks], np.int64)
-        obs_parts.append(stacked)
-        act_parts.append(actions)
-    if not obs_parts:
+MAX_DECISIONS = 30_000   # newest ~33 minutes of play per game are used for studying
+
+
+class Dataset:
+    """All recordings for a game, ready to study; 4-frame stacks are built per batch to save memory."""
+
+    def __init__(self, game: str, combos: list[list[str]], vision: str = "gray84", log=print):
+        d = game_dir(game)
+        frames, actions, sources = [], [], []
+        skipped = 0
+        offset = 0
+        for meta_path in sorted(d.glob("*.json")) if d.exists() else []:
+            try:
+                meta = json.loads(meta_path.read_text())
+                data = np.load(meta_path.with_suffix(".npz"))
+            except (OSError, json.JSONDecodeError, ValueError):
+                continue
+            f = to_vision(data["frames"], meta.get("format", "gray84"), vision)
+            if f is None:
+                skipped += 1
+                continue
+            buttons = meta["buttons"]
+            starts = set(int(s) for s in data["starts"]) | {0}
+            n = len(f)
+            # for each decision, the indexes of its 4 stacked frames (oldest first); -1 = blank,
+            # like VecFrameStack shows right after a reset
+            src = np.full((n, 4), -1, np.int64)
+            first = 0
+            for i in range(n):
+                if i in starts:
+                    first = i
+                for k in range(4):
+                    j = i - 3 + k
+                    if j >= first:
+                        src[i, k] = offset + j
+            frames.append(f)
+            sources.append(src)
+            actions.append(np.array([_combo_index({buttons[b] for b in np.flatnonzero(m) if buttons[b]}, combos)
+                                     for m in data["masks"]], np.int64))
+            offset += n
+        if skipped:
+            log(f"({skipped} older black-and-white recording parts can't be used with colour eyes; skipped.)")
+        if not frames:
+            self.n = 0
+            return
+        self.frames = np.concatenate(frames)
+        self.src = np.concatenate(sources)
+        self.actions = np.concatenate(actions)
+        if len(self.actions) > MAX_DECISIONS:  # newest play first
+            keep = slice(len(self.actions) - MAX_DECISIONS, None)
+            self.src, self.actions = self.src[keep], self.actions[keep]
+        self.n = len(self.actions)
+
+    def obs(self, idx: np.ndarray) -> np.ndarray:
+        """(B, 4*C, H, W) uint8, the layout the AI's network gets (VecFrameStack + VecTransposeImage)."""
+        h, w, c = self.frames.shape[1:]
+        out = np.zeros((len(idx), 4, h, w, c), np.uint8)
+        src = self.src[idx]
+        valid = src >= 0
+        out[valid] = self.frames[src[valid]]
+        return out.transpose(0, 1, 4, 2, 3).reshape(len(idx), 4 * c, h, w)
+
+
+def load_dataset(game: str, combos: list[list[str]], vision: str = "gray84"):
+    """(obs, actions) for every recorded decision (small datasets / tests)."""
+    ds = Dataset(game, combos, vision)
+    if not ds.n:
         return None, None
-    return np.concatenate(obs_parts), np.concatenate(act_parts)
+    return ds.obs(np.arange(ds.n)), ds.actions
 
 
-def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: int = 4000) -> dict | None:
+def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: int = 4000,
+             vision: str = "gray84") -> dict | None:
     """Teach a fresh PPO model to copy your recordings before it practises on its own."""
     import torch
 
-    obs, acts = load_dataset(game, combos)
-    if obs is None or len(obs) < 200:
+    ds = Dataset(game, combos, vision, log)
+    if ds.n < 200:
         log("Not enough recordings to learn from yet (need about 15 seconds of play or more).")
         return None
+    acts = ds.actions
     rng = np.random.default_rng(0)
-    order = rng.permutation(len(obs))
-    n_val = max(50, len(obs) // 20)
+    order = rng.permutation(ds.n)
+    n_val = max(50, ds.n // 20)
     val, train = order[:n_val], order[n_val:]
     policy = model.policy
     policy.set_training_mode(True)
@@ -168,16 +221,16 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
     batch = 256
     epochs = int(np.clip(max_updates * batch / max(1, len(train)), 1, 30))
     dev = policy.device
-    minutes = len(obs) * FRAME_SKIP / 3600
-    log(f"Studying your recordings: {minutes:.1f} min of play, {len(obs):,} decisions, {epochs} passes...")
+    minutes = ds.n * FRAME_SKIP / 3600
+    log(f"Studying your recordings: {minutes:.1f} min of play, {ds.n:,} decisions, {epochs} passes...")
 
     def accuracy(idx):
         policy.set_training_mode(False)
         hits = 0
         with torch.no_grad():
-            for s in range(0, len(idx), 512):
-                b = idx[s:s + 512]
-                o = torch.as_tensor(obs[b], device=dev)
+            for s in range(0, len(idx), 256):
+                b = idx[s:s + 256]
+                o = torch.as_tensor(ds.obs(b), device=dev)
                 pred = policy.get_distribution(o).distribution.probs.argmax(1).cpu().numpy()
                 hits += int((pred == acts[b]).sum())
         policy.set_training_mode(True)
@@ -188,7 +241,7 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
         rng.shuffle(train)
         for s in range(0, len(train), batch):
             b = train[s:s + batch]
-            o = torch.as_tensor(obs[b], device=dev)
+            o = torch.as_tensor(ds.obs(b), device=dev)
             a = torch.as_tensor(acts[b], device=dev)
             _, log_prob, entropy = policy.evaluate_actions(o, a)
             loss = -log_prob.mean() - 0.01 * entropy.mean()
@@ -199,5 +252,5 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
     after = accuracy(val)
     policy.set_training_mode(False)
     log(f"Done studying: it now picks what you picked {after:.0%} of the time (was {before:.0%}).")
-    return {"minutes": round(minutes, 1), "decisions": int(len(obs)), "accuracy": round(after, 3),
+    return {"minutes": round(minutes, 1), "decisions": int(ds.n), "accuracy": round(after, 3),
             "accuracy_before": round(before, 3), "epochs": epochs}

@@ -500,6 +500,7 @@ def api_train():
     cfg["learn_from_demos"] = bool(body.get("learn_from_demos")) and demos.summary(cfg["game"])["seconds"] > 0
     cfg["practice_hard_parts"] = bool(body.get("practice_hard_parts", True))
     cfg["race_ghost"] = bool(body.get("race_ghost", True))
+    cfg["vision"] = body.get("vision") if body.get("vision") in ("gray84", "color112") else "gray84"
     cfg["brain"] = body.get("brain") or ("large" if whole_game else "standard")
     run = new_run(cfg["game"], cfg, body.get("name") or None)
     start_training_process(run)

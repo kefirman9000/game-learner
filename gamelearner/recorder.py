@@ -53,7 +53,8 @@ def render(frame: np.ndarray, info: dict, overlay: dict, scale: int = 2,
     show_bar = overlay.get("score") or overlay.get("steps") or overlay.get("buttons")
     if overlay.get("vision") and vision is not None:
         v = cv2.resize(vision, (84 * scale // 2 * 2, 84 * scale // 2 * 2), interpolation=cv2.INTER_NEAREST)
-        v = cv2.cvtColor(v, cv2.COLOR_GRAY2RGB)
+        if v.ndim == 2:
+            v = cv2.cvtColor(v, cv2.COLOR_GRAY2RGB)
         h, w = v.shape[:2]
         y0, x0 = img.shape[0] - h - 8, img.shape[1] - w - 8
         if y0 > 0 and x0 > 0:
