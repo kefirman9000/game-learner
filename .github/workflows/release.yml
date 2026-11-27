@@ -1,11 +1,10 @@
 # Push a tag like v1.2.0 (or run this workflow by hand with a tag) and GitHub builds the Windows
 # engine, packs the Windows zip, installs and test-drives it on a real Windows machine, then
-# publishes the release. Pushes to the windows-native branch run everything except publishing.
+# publishes the release.
 name: Windows release
 on:
   push:
     tags: ["v*"]
-    branches: [windows-native]
   workflow_dispatch:
     inputs:
       tag:
