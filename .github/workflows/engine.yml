@@ -20,7 +20,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: engine-dist
-          key: engine-${{ env.RETRO_REF }}-${{ env.PY_VER }}-${{ hashFiles('windows/engine/build_engine.sh', 'windows/engine/make_wheel.py') }}
+          key: engine-${{ env.RETRO_REF }}-${{ env.PY_VER }}-${{ hashFiles('windows/engine/build_engine.sh', 'windows/engine/make_wheel.py', 'windows/engine/mingw64.cmake') }}
       - name: Install the mingw-w64 cross compiler
         if: steps.cache.outputs.cache-hit != 'true'
         run: |

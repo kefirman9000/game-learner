@@ -49,7 +49,7 @@ echo "::group::Configure"
 # luajit's cross build reads ${cross_prefix} (lowercase); the upstream toolchain only sets CROSS_PREFIX
 cd "$SRC"
 cmake . -G "Unix Makefiles" \
-  -DCMAKE_TOOLCHAIN_FILE="$SRC/docker/cmake/win64.cmake" \
+  -DCMAKE_TOOLCHAIN_FILE="$HERE/mingw64.cmake" \
   -DCMAKE_BUILD_TYPE=Release \
   -Dcross_prefix=x86_64-w64-mingw32- \
   -DBUILD_TESTS=OFF -DBUILD_UI=OFF -DBUILD_MANYLINUX=ON \
