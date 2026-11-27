@@ -31,3 +31,6 @@ server.log
 __pycache__/
 *.pyc
 .venv/
+
+# start states shipped with built-in game support
+!gamelearner/integrations/**

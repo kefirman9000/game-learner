@@ -69,9 +69,20 @@ def retro():
     return r
 
 
+_installed_bundled = False
+
+
 def register_custom(r=None):
+    global _installed_bundled
     r = r or retro()
     CUSTOM_DIR.mkdir(exist_ok=True)
+    if not _installed_bundled:  # built-in support for extra games (see recipes.py)
+        _installed_bundled = True
+        try:
+            from . import recipes
+            recipes.install(CUSTOM_DIR, STATES_DIR)
+        except Exception as e:  # never block the app over this
+            print(f"(Couldn't set up built-in game support: {e})")
     path = str(CUSTOM_DIR)
     paths = getattr(r.data.Integrations, "CUSTOM_PATHS", [])
     if path not in paths:
@@ -99,6 +110,8 @@ def installed_games() -> list[str]:
     inttype = all_integrations(r)
     ready = []
     for game in r.data.list_games(inttype):
+        if is_custom(game) and _adopted(game):
+            continue  # this ROM now uses Game Learner's built-in support under its proper name
         try:
             r.data.get_romfile_path(game, inttype)
             ready.append(game)
@@ -112,8 +125,31 @@ def known_games() -> list[str]:
     return r.data.list_games(all_integrations(r))
 
 
+def _adopted(game: str) -> bool:
+    """A custom game whose ROM has built-in support now (shown under that name instead)."""
+    if not game.endswith("-Custom"):
+        return False
+    try:
+        shas = set((CUSTOM_DIR / game / "rom.sha").read_text().split())
+    except OSError:
+        return False
+    for other in CUSTOM_DIR.iterdir():
+        if other.name != game and (other / "scenario.json").exists() and other.is_dir():
+            try:
+                if "game_learner_recipe" in (other / "scenario.json").read_text() and \
+                        shas & set((other / "rom.sha").read_text().split()) and \
+                        any(p.suffix != ".sha" for p in other.glob("rom.*")):
+                    return True
+            except OSError:
+                pass
+    return False
+
+
 def has_score_reward(game: str) -> bool:
     """True if the game's integration defines a reward (usually score)."""
+    from . import recipes
+    if is_custom(game) and recipes.recipe_name(CUSTOM_DIR / game):
+        return True
     r = retro()
     path = r.data.get_file_path(game, "scenario.json", all_integrations(r))
     if not path:
@@ -297,7 +333,7 @@ def make_base_env(game: str, state: str | None = None, render_mode: str = "rgb_a
                 f"No save state '{state}' for {game}. Built-in: {builtin_states(game) or 'none'}; "
                 f"yours: {user_states(game) or 'none'}"
             )
-    elif is_custom(game):
+    elif is_custom(game) and not builtin_states(game):
         retro_state = r.State.NONE
 
     env = r.make(game, state=retro_state, inttype=inttype, render_mode=render_mode)

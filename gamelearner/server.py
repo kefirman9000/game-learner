@@ -20,7 +20,7 @@ import numpy as np
 
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
-from . import broadcast, exporter, games, media, updater
+from . import broadcast, demos, exporter, games, media, updater
 from .play import _resolve_button
 from .sessions import PlaySession, SessionManager, WatchSession
 from .train import RUNS_DIR, list_runs, make_config, new_run
@@ -304,9 +304,15 @@ def api_games():
             "learns_from": "score" if games.has_score_reward(g) else "exploring",
             "builtin_states": games.builtin_states(g), "user_states": games.user_states(g),
             "runs": [r.name for r in runs if r.name.startswith(g + "_")], "thumb": thumb,
-            "title": pretty_title(g),
+            "title": pretty_title(g), "demo_seconds": demos.summary(g)["seconds"],
         })
     return jsonify(out)
+
+
+@app.delete("/api/games/<game>/demos")
+def api_delete_demos(game):
+    demos.delete(game)
+    return jsonify(ok=True)
 
 
 def pretty_title(game: str) -> str:
@@ -479,6 +485,7 @@ def api_train():
     cfg = make_config(body["game"], body.get("state"), body.get("reward", "auto"),
                       int(body.get("n_envs", 8)), int(body.get("max_steps", 4500)),
                       int(body.get("steps", 5_000_000)), rec)
+    cfg["learn_from_demos"] = bool(body.get("learn_from_demos")) and demos.summary(cfg["game"])["seconds"] > 0
     run = new_run(cfg["game"], cfg, body.get("name") or None)
     start_training_process(run)
     return jsonify(run_summary(run))
@@ -687,6 +694,8 @@ def api_control():
         s.speed = float(b["speed"])
     if b.get("reset") and isinstance(s, PlaySession):
         s.reset_flag = True
+    if "demo" in b and isinstance(s, PlaySession):
+        s.set_demo(b["demo"])
     if b.get("save_state") and isinstance(s, PlaySession):
         s.request_save(str(b["save_state"]).strip() or "start")
     if b.get("thumbnail") and s.jpeg:

@@ -14,7 +14,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import games, media
+from . import demos, games, media
 from .recorder import ClipWriter, DEFAULT_REC, render
 
 
@@ -193,6 +193,8 @@ class PlaySession(Session):
         self.reset_flag = False
         self.save_requests: list[str] = []
         self.buttons: list = []
+        self.demo_on = False                     # "Record for the AI"
+        self.demo: demos.DemoRecorder | None = None
 
     def recording_target(self):
         run = games.PROJECT_DIR / "runs" / f"You-playing-{self.game}"
@@ -209,6 +211,26 @@ class PlaySession(Session):
 
     def request_save(self, name):
         self.save_requests.append(name)
+
+    def set_demo(self, on: bool):
+        self.demo_on = bool(on)
+
+    def status(self):
+        out = super().status()
+        out["demo"] = self.demo_on
+        out["demo_seconds"] = round(self.demo.seconds, 1) if self.demo else 0
+        out["demo_total_seconds"] = demos.summary(self.game)["seconds"] + \
+            (round(len(self.demo.frames) * demos.FRAME_SKIP / 60, 1) if self.demo else 0)
+        return out
+
+    def _demo_tick(self, obs, mask):
+        if self.demo_on and self.demo is None:
+            self.demo = demos.DemoRecorder(self.game, self.state, self.buttons)
+        elif not self.demo_on and self.demo is not None:
+            self.demo.flush()
+            self.demo = None
+        if self.demo is not None and not self.paused:
+            self.demo.add(obs, mask)
 
     def run(self):
         env = games.make_base_env(self.game, self.state)
@@ -229,6 +251,8 @@ class PlaySession(Session):
                     self.reset_flag = False
                     obs, _ = env.reset()
                     score = 0.0
+                    if self.demo:
+                        self.demo.new_attempt()
                 while self.save_requests:
                     name = self.save_requests.pop(0)
                     games.save_state(self.game, name, raw.em.get_state())
@@ -238,7 +262,9 @@ class PlaySession(Session):
                     time.sleep(0.05)
                     continue
                 mask = np.array([1 if (b and b in self.held) else 0 for b in self.buttons], np.int8)
+                shown = obs  # the screen you reacted to when pressing these buttons
                 obs, rew, term, trunc, _ = env.step(mask)
+                self._demo_tick(shown, mask)
                 score += float(rew)
                 chunk = None
                 if rate:
@@ -262,10 +288,15 @@ class PlaySession(Session):
                 if term or trunc:
                     obs, _ = env.reset()
                     score = 0.0
+                    if self.demo:
+                        self.demo.new_attempt()
                 delay = (1 / 60) / max(0.25, self.speed) - (time.time() - t0)
                 if delay > 0:
                     time.sleep(delay)
         finally:
+            if self.demo is not None:
+                self.demo.flush()
+                self.demo = None
             env.close()
             del env
             import gc

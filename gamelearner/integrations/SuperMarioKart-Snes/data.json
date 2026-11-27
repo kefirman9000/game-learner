@@ -1,0 +1,7 @@
+{
+  "info": {
+    "checkpoint": {"address": 8261824, "type": "|u1"},
+    "lap": {"address": 8261825, "type": "|u1"},
+    "race_seconds": {"address": 8257794, "type": "|u1"}
+  }
+}

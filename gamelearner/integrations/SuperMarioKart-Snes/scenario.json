@@ -1,0 +1,5 @@
+{
+  "reward": {"variables": {}},
+  "done": {"variables": {}},
+  "game_learner_recipe": "mario_kart_laps"
+}
