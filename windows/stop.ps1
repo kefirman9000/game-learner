@@ -4,7 +4,7 @@ $Home_ = Join-Path $env:LOCALAPPDATA "GameLearner"
 $App = Join-Path $Home_ "app"
 $training = $false
 try {
-    $sys = Invoke-RestMethod -TimeoutSec 3 "http://localhost:8765/api/system"
+    $sys = Invoke-RestMethod -TimeoutSec 3 "http://127.0.0.1:8765/api/system"
     $training = [bool]$sys.training
 } catch { }
 $msg = if ($training) {

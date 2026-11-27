@@ -1,4 +1,4 @@
-"""The Game Learner app server. Serves the GUI and its API on http://localhost:8765."""
+"""The Game Learner app server. Serves the GUI and its API on http://127.0.0.1:8765."""
 
 from __future__ import annotations
 
@@ -864,7 +864,7 @@ def serve(port=8765, open_browser=True):
     RUNS_DIR.mkdir(exist_ok=True)
     games.CUSTOM_DIR.mkdir(exist_ok=True)
     threading.Thread(target=system_info, daemon=True).start()
-    url = f"http://localhost:{port}"
+    url = f"http://127.0.0.1:{port}"
     print(f"Game Learner is running at {url}  (Ctrl+C to quit)", flush=True)
     if open_browser and not is_wsl():
         import webbrowser

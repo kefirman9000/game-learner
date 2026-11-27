@@ -5,7 +5,7 @@ $Home_ = Join-Path $env:LOCALAPPDATA "GameLearner"
 $App = Join-Path $Home_ "app"
 $Py = Join-Path $App ".venv\Scripts\python.exe"
 $Log = Join-Path $App "server.log"
-$Url = "http://localhost:8765"
+$Url = "http://127.0.0.1:8765"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 function Ready {

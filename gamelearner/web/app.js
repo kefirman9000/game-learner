@@ -855,7 +855,7 @@ pages.live = async () => {
         <div class="card"><div class="chart-head"><h2>What viewers see</h2><div class="legend" id="liveStats"></div></div>
           <div class="screen" id="lvScreen" style="aspect-ratio:16/9"><div class="empty">Press <b>Preview</b> to see the broadcast without going live.</div></div></div>
         <div class="card"><h2>Using OBS instead?</h2><p class="small muted" style="margin:-4px 0 8px">Add a <b>Browser Source</b> in OBS with this address (1280 × 720), then press Preview here. Game audio is not sent to OBS this way; use the app's sound with OBS's desktop audio.</p>
-          <div class="row"><input type="text" readonly value="http://localhost:8765/broadcast" style="flex:1" id="obsUrl"><button class="btn" id="copyObs">Copy</button></div></div>
+          <div class="row"><input type="text" readonly value="http://127.0.0.1:8765/broadcast" style="flex:1" id="obsUrl"><button class="btn" id="copyObs">Copy</button></div></div>
       </div>
       <div class="card"><div class="stack">
         <h2>1 · What to stream</h2>
