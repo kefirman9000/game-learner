@@ -314,7 +314,7 @@ pages.train = async (gameArg) => {
             <label class="check"><input type="checkbox" data-ov="vision"><div>AI's-eye view</div></label></div></div>
         </div></div>
       <div class="form-sec"><div class="lbl"><b><span class="step-num">6</span>Name</b><p>Optional.</p></div>
-        <input type="text" id="label" placeholder="e.g. Mario – first try"></div>
+        <input type="text" id="label" placeholder="e.g. First try"></div>
       <div class="row" style="padding-top:18px"><div class="spacer"></div><button class="btn primary big" id="go" ${sys.training ? 'disabled' : ''}>Start training</button></div>
     </div></div>`;
 

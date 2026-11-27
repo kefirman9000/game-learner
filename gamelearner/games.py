@@ -137,7 +137,7 @@ def _norm(s: str) -> str:
 
 
 def resolve_game(query: str, installed_only: bool = True) -> str:
-    """Turn 'mario world' into 'SuperMarioWorld-Snes-v0'."""
+    """Turn a partial name like 'some game' into its full engine ID like 'SomeGame-Snes-v0'."""
     pool = installed_games() if installed_only else known_games()
     if query in pool:
         return query

@@ -5,7 +5,7 @@ Quick start:
     python learner.py check                      # is everything installed?
     python learner.py add ~/roms                 # add your ROM files
     python learner.py list                       # what's ready to play
-    python learner.py train "mario world"        # learn (Ctrl+C to stop any time)
+    python learner.py train "<game name>"        # learn (Ctrl+C to stop any time)
     python learner.py gui                        # or do all of it in the app
     python learner.py reel                       # rebuild the highlight video
 """
@@ -91,7 +91,7 @@ def cmd_play(a):
 def cmd_train(a):
     from gamelearner.train import train
     if not a.game and not a.resume:
-        sys.exit("Say which game to train on, e.g.  python learner.py train \"sonic\"")
+        sys.exit("Say which game to train on, e.g.  python learner.py train \"<game name>\"")
     train(a.game, a.steps, a.envs, a.state, a.reward, a.record_every, a.max_steps,
           resume=a.resume, show=a.show, name=a.name)
 
@@ -148,7 +148,7 @@ def main():
     s.set_defaults(fn=cmd_add)
 
     s = sub.add_parser("list", help="list games that are ready")
-    s.add_argument("filter", nargs="?", help="e.g. snes, mario")
+    s.add_argument("filter", nargs="?", help="e.g. snes, or part of a game name")
     s.add_argument("--all", action="store_true", help="every game stable-retro supports, ROM or not")
     s.set_defaults(fn=cmd_list)
 
@@ -159,7 +159,7 @@ def main():
     s.set_defaults(fn=cmd_play)
 
     s = sub.add_parser("train", help="let the AI learn a game")
-    s.add_argument("game", nargs="?", help="game name; partial is fine ('mario world')")
+    s.add_argument("game", nargs="?", help="game name; partial names are fine")
     s.add_argument("--steps", type=int, default=5_000_000,
                    help="how many decisions to train for (default 5M; Ctrl+C stops early safely)")
     s.add_argument("--envs", type=int, default=8, help="game copies played in parallel (default 8)")

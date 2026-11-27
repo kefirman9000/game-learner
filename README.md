@@ -129,8 +129,8 @@ Prefer OBS? Add a **Browser Source** with `http://localhost:8765/broadcast`
 ---
 
 ## Tips
-- **Start simple.** Side-scrollers with a clear score (Super Mario World,
-  Donkey Kong Country 3, Sonic) show progress fastest. RPGs and racing games
+- **Start simple.** Side-scrollers and platformers with a clear
+  score show progress fastest. RPGs and racing games
   are much harder for this kind of AI.
 - **Use a starting point** at the beginning of a level instead of the title
   screen.
@@ -166,7 +166,7 @@ is a normal Python project:
 
 ```
 .venv/bin/python learner.py list
-.venv/bin/python learner.py train "mario world" --steps 10000000
+.venv/bin/python learner.py train "<game name>" --steps 10000000
 .venv/bin/python learner.py gui
 ```
 
