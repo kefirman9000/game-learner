@@ -58,7 +58,7 @@ cmake . -G "Unix Makefiles" \
   -DPython_INCLUDE_DIR="$PY/include" \
   -DPython_LIBRARY="$PY/libpython.a" \
   -DPython_EXECUTABLE="$(command -v python3)" \
-  -DPYEXT_SUFFIX=.pyd
+  -DPYEXT_SUFFIX=.pyd -DDYNLIB_SUFFIX=.dll
 echo "::endgroup::"
 
 echo "::group::Build (cores + engine)"
