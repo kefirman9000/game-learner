@@ -261,8 +261,9 @@ def main():
     say("Checking everything works...")
     if run([PY, APP / "windows" / "check_install.py"]) != 0 or not PYW.exists():
         fail("Something didn't install correctly (see above). Run setup again; if it keeps failing, send the log below.")
-    run([UV, "cache", "clean"], quiet=True)  # the downloads aren't needed any more; frees up to a few GB
     say("Engine installed.", "green")
+    say("Cleaning up the temporary downloads (frees up to a few GB; can take a few minutes)...")
+    run([UV, "cache", "clean"], quiet=True)
 
     # ---------------------------------------------------------------- 4. shortcuts
     step(4, "Adding shortcuts")
