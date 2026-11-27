@@ -1,0 +1,42 @@
+# Push a tag like v1.2.0 and GitHub builds the Windows zip and publishes the release.
+name: Windows release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag to publish (e.g. v1.2.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Windows zip
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          mkdir -p dist
+          git archive --format=tar --prefix=game-learner/ HEAD | tar -x -C dist
+          # version stamp so the app's updater knows exactly what's installed
+          python3 - "$TAG" <<'PY'
+          import json, subprocess, sys
+          git = lambda *a: subprocess.check_output(["git", *a], text=True).strip()
+          json.dump({"sha": git("rev-parse", "HEAD"), "date": git("log", "-1", "--format=%cI"),
+                     "message": git("log", "-1", "--format=%s"), "release": sys.argv[1]},
+                    open("dist/game-learner/VERSION.json", "w"), indent=2)
+          PY
+          rm -rf dist/game-learner/.github
+          (cd dist && zip -qr "GameLearner-Windows-$TAG.zip" game-learner)
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Game Learner ${{ env.TAG }} for Windows
+          body_path: .github/release-notes.md
+          files: dist/GameLearner-Windows-${{ env.TAG }}.zip
