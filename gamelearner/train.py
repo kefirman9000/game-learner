@@ -166,6 +166,8 @@ class AgentPlayer:
         self.screens += info.get("new_screen", 0)
         frame_info = {"score": round(self.score, 2), "action": self.combos.describe(action[0]),
                       "probs": probs}
+        if info.get("level"):
+            frame_info["level"] = info["level"]
         if self.cfg["reward"] != "game":
             frame_info["screens"] = self.screens
         frames = list(self.tap.frames) or [self.tap.latest]

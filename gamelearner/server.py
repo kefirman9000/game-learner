@@ -20,7 +20,7 @@ import numpy as np
 
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
-from . import broadcast, demos, exporter, games, media, updater
+from . import broadcast, campaign, demos, exporter, games, media, recipes, updater
 from .play import _resolve_button
 from .sessions import PlaySession, SessionManager, WatchSession
 from .train import RUNS_DIR, list_runs, make_config, new_run
@@ -157,7 +157,7 @@ def run_summary(run: Path) -> dict:
         "modified": run.stat().st_mtime,
         "has_live": (run / "live.jpg").exists(), "has_reel": (run / "highlights.mp4").exists(),
         "clips": len(list((run / "clips").glob("*.json"))) if (run / "clips").exists() else 0,
-        "config": cfg,
+        "config": cfg, "whole_game": campaign.summary(run, cfg),
     }
 
 
@@ -305,6 +305,7 @@ def api_games():
             "builtin_states": games.builtin_states(g), "user_states": games.user_states(g),
             "runs": [r.name for r in runs if r.name.startswith(g + "_")], "thumb": thumb,
             "title": pretty_title(g), "demo_seconds": demos.summary(g)["seconds"],
+            "whole_game_levels": len(campaign.levels_for(g)) if recipes.OVERRIDES.get(g, {}).get("campaign") else 0,
         })
     return jsonify(out)
 
@@ -482,9 +483,18 @@ def api_train():
     if busy:
         abort(409, f"Already training ({busy}). Stop it first - training uses every CPU core.")
     rec = body.get("rec") or {}
+    whole_game = body.get("state") == "__campaign__"
+    if whole_game:
+        from .campaign import levels_for
+        levels = levels_for(games.resolve_game(body["game"]))
+        if len(levels) < 2:
+            abort(400, "This game doesn't have enough level starting points for whole-game mode.")
+        body["state"] = levels[0]
     cfg = make_config(body["game"], body.get("state"), body.get("reward", "auto"),
                       int(body.get("n_envs", 8)), int(body.get("max_steps", 4500)),
                       int(body.get("steps", 5_000_000)), rec)
+    if whole_game:
+        cfg["campaign"] = levels
     cfg["learn_from_demos"] = bool(body.get("learn_from_demos")) and demos.summary(cfg["game"])["seconds"] > 0
     run = new_run(cfg["game"], cfg, body.get("name") or None)
     start_training_process(run)

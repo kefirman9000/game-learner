@@ -349,7 +349,8 @@ pages.train = async (gameArg) => {
     $('#gameInfo').innerHTML = g.learns_from === 'score'
       ? '✔ This game is supported: the AI can see the in-game score.'
       : 'This game has no score hooked up, so the AI will learn by exploring. Use "Play it yourself" to skip the title screens first.';
-    const opts = [['', g.builtin_states.length ? 'Game default' : 'Power-on (title screen)']]
+    const opts = (g.whole_game_levels ? [['__campaign__', `Whole game: all ${g.whole_game_levels} levels, unlocking each as it beats the last`]] : [])
+      .concat([['', g.builtin_states.length ? 'Game default' : 'Power-on (title screen)']])
       .concat(g.user_states.map(s => [s, `${s} (yours)`])).concat(g.builtin_states.map(s => [s, s]));
     $('#state').innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
     $('#stateHint').innerHTML = `<a href="#/play/${encodeURIComponent(g.game)}">Play it yourself</a> to save your own starting point (e.g. the first level).`;
@@ -412,7 +413,7 @@ pages.dashboard = async (runName) => {
   runName = runName || (active || runs[0]).name;
   main.innerHTML = `<div class="page">
     <div class="page-head"><div class="grow"><div class="row" id="dHead"></div><p id="dSub"></p></div>${runPicker(runs, runName, 'dashboard')}</div>
-    <div id="dAlert"></div>
+    <div id="dAlert"></div><div id="dLevels"></div>
     <div class="card" style="padding:14px 18px;margin-bottom:16px"><div class="row"><div class="spacer" style="flex:1">
       <div class="row small"><b id="pText"></b><span class="spacer"></span><span class="muted mono" id="pEta"></span></div>
       <div class="bar" style="margin-top:8px;height:8px"><i id="pBar" style="width:0"></i></div></div>
@@ -490,6 +491,11 @@ pages.dashboard = async (runName) => {
     $('#dActions').innerHTML = A.join('');
     $('#aStop') && ($('#aStop').onclick = async () => { await api.post(`/api/runs/${runName}/stop`); toast('Stopping after the current step. It will save, record a final clip and build the highlight reel.'); loadSummary(); });
     $('#aResume') && ($('#aResume').onclick = () => resumeDialog(runName, loadSummary));
+    const wg = s.whole_game;
+    $('#dLevels').innerHTML = wg ? `<div class="card" style="margin-bottom:14px"><div class="chart-head"><h2>Whole game</h2>
+      <div class="legend"><span>${wg.unlocked} of ${wg.levels.length} levels unlocked · a level unlocks the next after 3 clears</span></div></div>
+      <div class="row wrap">${wg.levels.map((l, i) => { const t = wg.tallies[l] || {}; const open = i < wg.unlocked;
+        return `<span class="badge ${t.clears ? 'green' : open ? 'blue' : ''}" title="${t.tries || 0} tries, ${t.clears || 0} clears">${esc(l)}${t.clears ? ' ✓' + t.clears : open ? '' : ' 🔒'}</span>`; }).join('')}</div></div>` : '';
     $('#dAlert').innerHTML = ['crashed', 'error'].includes(s.state) ? `<div class="callout bad" style="margin-bottom:14px"><b>Training stopped unexpectedly.</b>
       ${esc(st.error || '')} Your progress up to the last milestone is saved; press Continue to pick up from there.
       ${s.log_tail ? `<details style="margin-top:8px"><summary>Technical details</summary><pre class="log">${esc(s.log_tail)}</pre></details>` : ''}</div>` : '';

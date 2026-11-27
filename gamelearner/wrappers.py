@@ -263,6 +263,10 @@ def build_env(cfg: dict, rank: int = 0, log_path: str | None = None, step_offset
     from . import games, recipes
     game_dir = games.CUSTOM_DIR / cfg["game"] if games.is_custom(cfg["game"]) else None
     env = recipes.wrap(env, cfg["game"], game_dir)
+    if cfg.get("campaign"):  # "Whole game": choose the level for each attempt
+        from pathlib import Path
+        from .campaign import Campaign
+        env = Campaign(env, cfg, Path(log_path).parent.parent if log_path else None, rank)
     env = FrameTap(env)
     env = ButtonCombos(env, allow_start=cfg["allow_start"], combos=recipes.combos(cfg["game"], game_dir))
     env = FrameSkip(env, n=cfg.get("frame_skip", 4))

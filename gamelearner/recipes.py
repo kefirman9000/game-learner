@@ -33,6 +33,8 @@ OVERRIDES = {
         "recipe": "mario_world_progress",
         "combos": [[], ["RIGHT"], ["RIGHT", "Y"], ["RIGHT", "B"], ["RIGHT", "Y", "B"], ["RIGHT", "A"],
                    ["RIGHT", "Y", "A"], ["LEFT"], ["LEFT", "B"], ["B"], ["DOWN"]],
+        # "Whole game": the levels stable-retro has starting points for, in the order you'd play them
+        "campaign": ['YoshiIsland1', 'YoshiIsland2', 'YoshiIsland3', 'YoshiIsland4', 'DonutPlains1', 'DonutPlains2', 'DonutPlains3', 'DonutPlains4', 'DonutPlains5', 'VanillaDome1', 'VanillaDome2', 'VanillaDome3', 'VanillaDome4', 'VanillaDome5', 'Bridges1', 'Bridges2', 'Forest1', 'Forest2', 'Forest3', 'Forest4', 'Forest5', 'ChocolateIsland1', 'ChocolateIsland2', 'ChocolateIsland3'],
     },
 }
 
@@ -224,6 +226,7 @@ class MarioWorldProgress(gym.Wrapper):
             seconds_left = self._mem(0x7E0F31) * 100 + self._mem(0x7E0F32) * 10 + self._mem(0x7E0F33)
             r += 50.0 + 0.5 * seconds_left
             term = True
+            info = dict(info, goal=True)
         elif self.since_best >= self.PATIENCE:
             trunc = True
         info = dict(info, progress=self.best)

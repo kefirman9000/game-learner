@@ -136,6 +136,8 @@ class WatchSession(Session):
         self.run_dir, self.model_name, self.deterministic = Path(run), model_name, deterministic
         self.speed = speed
         self.cfg = json.loads((self.run_dir / "config.json").read_text())
+        if self.cfg.get("campaign"):
+            self.cfg["_cursor"] = {"i": 0}  # whole-game runs play their levels in order here
         self.attempt = 0
 
     def recording_target(self):
@@ -160,7 +162,7 @@ class WatchSession(Session):
                         continue
                     t0 = time.time()
                     frames, info, vision, done = player.step(self.deterministic)
-                    info["label"] = f"attempt {self.attempt}"
+                    info["label"] = f"{info['level']} · attempt {self.attempt}" if info.get("level") else f"attempt {self.attempt}"
                     self.info = {**info, "attempt": self.attempt, "model": path.stem,
                                  "decisions": player.decisions}
                     if self.recording is not None:
