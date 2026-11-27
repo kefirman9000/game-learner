@@ -68,6 +68,46 @@ def run(cmd, quiet=False) -> int:
     return p.wait()
 
 
+def retry(fn, *args, tries=60):
+    """Antivirus scanners briefly hold new or deleted files open; wait for them instead of failing."""
+    for i in range(tries):
+        try:
+            return fn(*args)
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.25)
+
+
+def sync(src: Path, dst: Path):
+    """Make dst a copy of src by overwriting files in place, then removing ones that no longer exist.
+
+    (Deleting a folder and immediately recreating the same file names fails on Windows while an
+    antivirus still has the deleted files open.)"""
+    if src.is_file():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        retry(shutil.copyfile, src, dst)
+        return
+    wanted = set()
+    for f in src.rglob("*"):
+        rel = f.relative_to(src)
+        wanted.add(rel)
+        if f.is_dir():
+            (dst / rel).mkdir(parents=True, exist_ok=True)
+        else:
+            (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+            retry(shutil.copyfile, f, dst / rel)
+    keep = ("uv.exe", ".whl")  # added by the release zip; setup reuses them on repair
+    for f in sorted(dst.rglob("*"), reverse=True):
+        rel = f.relative_to(dst)
+        if rel in wanted or f.name.endswith(keep) or "__pycache__" in rel.parts:
+            continue
+        try:
+            retry(f.rmdir if f.is_dir() else f.unlink, tries=8)
+        except OSError:
+            pass  # a leftover file is harmless
+
+
 def uv() -> Path:
     exe = APP / "windows" / "uv.exe"
     if not exe.exists():
@@ -151,14 +191,8 @@ def main():
     if SRC != APP:
         # code only; runs\, games\, states\ and settings.json in the app folder are never touched
         for item in CODE:
-            src, dst = SRC / item, APP / item
-            if not src.exists():
-                continue
-            if dst.is_dir():
-                shutil.rmtree(dst)
-            elif dst.exists():
-                dst.unlink()
-            (shutil.copytree if src.is_dir() else shutil.copy2)(src, dst)
+            if (SRC / item).exists():
+                sync(SRC / item, APP / item)
     for d in ("runs", "games", "states"):
         (APP / d).mkdir(exist_ok=True)
     # older versions kept everything in a WSL Linux environment; bring its games and runs over if it's there
