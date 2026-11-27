@@ -17,6 +17,10 @@ $run = (Get-ChildItem (Join-Path $App "runs") -Directory -Filter "ci-test*" | Se
 Get-ChildItem -Recurse $run | Select-Object -ExpandProperty FullName | Select-Object -First 40
 if (-not (Get-ChildItem -Recurse $run -Filter *.mp4)) { Write-Host "no milestone video was recorded"; exit 1 }
 
+Write-Host "== go live (to a local file instead of YouTube): video + game audio"
+& $Py (Join-Path $PSScriptRoot "stream_test.py")
+if ($LASTEXITCODE -ne 0) { exit 1 }
+
 Write-Host "== start the app the way the Desktop shortcut does (pythonw + launcher.pyw)"
 $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Game Learner.lnk"))
 Write-Host "shortcut: $($lnk.TargetPath) $($lnk.Arguments)"

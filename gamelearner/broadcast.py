@@ -76,7 +76,7 @@ class Broadcaster:
         self.run_dir: Path | None = None
         self.sessions = None
         self.size = QUALITY["720p"][:2]
-        self.fifo: str | None = None
+        self.audio_sock = None  # local socket ffmpeg reads game audio from
 
     # ------------------------------------------------------------ control
     def start(self, cfg: dict, sessions, run_dir: Path | None, to_server=True):
@@ -92,19 +92,21 @@ class Broadcaster:
         if run_dir and cfg.get("source") == "training":
             (run_dir / "STREAMING").write_text("1")  # ask game copy #1 for a faster live feed
         if to_server:
-            import os
-            import tempfile
+            import socket
             url = cfg["url"].rstrip("/")
             key = cfg.get("key", "").strip()
             target = f"{url}/{key}" if key else url
             fps = int(cfg.get("fps", 30))
-            # game audio arrives through a named pipe; silence fills any gaps
-            self.fifo = os.path.join(tempfile.mkdtemp(prefix="gl_audio_"), "audio.pcm")
-            os.mkfifo(self.fifo)
+            # game audio goes to ffmpeg over a socket only this PC can reach (named pipes from
+            # os.mkfifo don't exist on Windows); silence fills any gaps
+            self.audio_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.audio_sock.bind(("127.0.0.1", 0))
+            self.audio_sock.listen(1)
+            audio_in = f"tcp://127.0.0.1:{self.audio_sock.getsockname()[1]}"
             cmd = [ffmpeg_exe(), "-hide_banner", "-loglevel", "warning",
                    "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
                    "-thread_queue_size", "64", "-i", "-",
-                   "-f", "s16le", "-ar", "48000", "-ac", "2", "-thread_queue_size", "1024", "-i", self.fifo,
+                   "-f", "s16le", "-ar", "48000", "-ac", "2", "-thread_queue_size", "1024", "-i", audio_in,
                    "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
                    "-b:v", rate, "-maxrate", rate, "-bufsize", str(int(rate[:-1]) * 2) + "k",
                    "-pix_fmt", "yuv420p", "-g", str(fps * 2), "-keyint_min", str(fps * 2),
@@ -141,11 +143,12 @@ class Broadcaster:
         for t in self._threads:
             t.join(timeout=3)
         self._threads = []
-        if self.fifo:
-            import os
-            import shutil as sh
-            sh.rmtree(os.path.dirname(self.fifo), ignore_errors=True)
-            self.fifo = None
+        sock, self.audio_sock = self.audio_sock, None
+        if sock:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def status(self):
         alive = self.proc is not None and self.proc.poll() is None
@@ -174,10 +177,23 @@ class Broadcaster:
 
     def _audio_loop(self):
         """Feed 48 kHz stereo to ffmpeg in real time: session audio when there is some, else silence."""
-        try:
-            fh = open(self.fifo, "wb")  # blocks until ffmpeg opens its end
-        except OSError:
+        import socket
+        listener, conn = self.audio_sock, None
+        if listener is None:
             return
+        listener.settimeout(0.5)
+        while self.running and conn is None:  # wait for ffmpeg to connect
+            try:
+                conn, _ = listener.accept()
+            except socket.timeout:
+                if self.proc is not None and self.proc.poll() is not None:
+                    return  # ffmpeg gave up (bad URL/key); _read_log reports why
+            except OSError:
+                return
+        if conn is None:
+            return
+        conn.settimeout(None)
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         hub_q, hub_session = None, None
         chunk_s = 0.02
         per = int(48000 * chunk_s)
@@ -198,20 +214,20 @@ class Broadcaster:
                 pending = pending[per:]
                 if len(out) < per:
                     out = np.concatenate([out, np.zeros((per - len(out), 2), np.int16)])
-                fh.write(out.tobytes())
+                conn.sendall(out.tobytes())
                 nxt += chunk_s
                 d = nxt - time.time()
                 if d > 0:
                     time.sleep(d)
                 else:
                     nxt = time.time()
-        except (BrokenPipeError, OSError, ValueError):
+        except (OSError, ValueError):
             pass
         finally:
             if hub_session is not None and hub_q is not None:
                 hub_session.audio.unsubscribe(hub_q)
             try:
-                fh.close()
+                conn.close()
             except OSError:
                 pass
 
