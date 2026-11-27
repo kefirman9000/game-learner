@@ -1,0 +1,57 @@
+# Builds the stable-retro emulator engine for Windows and checks it runs on a real Windows machine.
+# The release workflow reuses this (cached), so a release always ships a tested engine.
+name: Windows engine
+on:
+  push:
+    branches: [windows-native]
+  workflow_dispatch:
+  workflow_call:
+
+env:
+  RETRO_REF: 817bb84ca394d82ac2cc5b490fa9f707c1f822b2
+  PY_VER: "3.12.10"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: engine-dist
+          key: engine-${{ env.RETRO_REF }}-${{ env.PY_VER }}-${{ hashFiles('windows/engine/build_engine.sh', 'windows/engine/make_wheel.py') }}
+      - name: Install the mingw-w64 cross compiler
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mingw-w64 mingw-w64-tools g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix \
+            libz-mingw-w64-dev cmake make pkg-config unzip
+          # std::thread (used by some emulator cores) needs the posix thread model
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+      - name: Build the engine
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash windows/engine/build_engine.sh engine-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-wheel
+          path: engine-dist/*.whl
+
+  test:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-wheel
+          path: engine-dist
+      - name: Install and play a game
+        shell: pwsh
+        run: |
+          python -m pip install -q (Get-ChildItem engine-dist\*.whl).FullName
+          python windows/engine/smoke_test.py
