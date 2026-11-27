@@ -85,7 +85,69 @@ class MarioKartLaps(gym.Wrapper):
         return obs, r, term, trunc, info
 
 
-RECIPES = {"mario_kart_laps": MarioKartLaps}
+class PokemonProgress(gym.Wrapper):
+    """Pokemon Red/Blue (international versions): explore, level up, catch, earn badges.
+
+    + 0.05 for every map tile stepped on for the first time this attempt, + 2 for each new area
+    + 1 per party level gained, + 3 per new Pokedex entry caught, + 30 per gym badge
+    - 5 for blacking out (whole party fainted)
+    The attempt ends if nothing new is reached for 3 minutes.
+    """
+
+    PATIENCE = 3 * 60 * 60     # frames
+    CHECK_EVERY = 8            # frames between memory reads (it only changes this fast)
+
+    def _read(self):
+        d = self.env.unwrapped.data
+        v = d.lookup_value
+        n = min(6, int(v("party_count")))
+        levels = sum(int(v(f"party{i}_level")) for i in range(1, n + 1))
+        hp = sum(int(v(f"party{i}_current_hp")) for i in range(1, n + 1))
+        owned = sum(bin(int(v(f"owned_{i}"))).count("1") for i in range(19))
+        return {"map": int(v("current_map")), "x": int(v("player_x")), "y": int(v("player_y")),
+                "badges": bin(int(v("badges"))).count("1"), "levels": levels, "hp": hp, "party": n,
+                "owned": owned}
+
+    def reset(self, **kw):
+        obs, info = self.env.reset(**kw)
+        s = self._read()
+        self.tiles = {(s["map"], s["x"], s["y"])}
+        self.maps = {s["map"]}
+        self.prev = s
+        self.since_new = 0
+        self.frame = 0
+        return obs, info
+
+    def step(self, action):
+        obs, _, term, trunc, info = self.env.step(action)
+        self.frame += 1
+        self.since_new += 1
+        r = 0.0
+        if self.frame % self.CHECK_EVERY == 0:
+            s, p = self._read(), self.prev
+            if s["party"] == p["party"]:  # party sizes changing (catching, depositing) isn't levelling up
+                r += max(0, s["levels"] - p["levels"]) * 1.0
+            r += max(0, s["owned"] - p["owned"]) * 3.0
+            r += max(0, s["badges"] - p["badges"]) * 30.0
+            if p["hp"] > 0 and s["hp"] == 0 and s["party"]:
+                r -= 5.0
+            tile = (s["map"], s["x"], s["y"])
+            if tile not in self.tiles:
+                self.tiles.add(tile)
+                r += 0.05
+                self.since_new = 0
+            if s["map"] not in self.maps:
+                self.maps.add(s["map"])
+                r += 2.0
+            self.prev = s
+            info = dict(info, badges=s["badges"], party_levels=s["levels"], places=len(self.maps),
+                        tiles=len(self.tiles), caught=s["owned"])
+        if self.since_new >= self.PATIENCE:
+            trunc = True
+        return obs, r, term, trunc, info
+
+
+RECIPES = {"mario_kart_laps": MarioKartLaps, "pokemon_progress": PokemonProgress}
 
 
 def wrap(env, game_dir: Path | None):

@@ -1,0 +1,152 @@
+{
+ "info": {
+  "current_map": {
+   "address": 54110,
+   "type": "|u1"
+  },
+  "player_x": {
+   "address": 54114,
+   "type": "|u1"
+  },
+  "player_y": {
+   "address": 54113,
+   "type": "|u1"
+  },
+  "badges": {
+   "address": 54102,
+   "type": "|u1"
+  },
+  "party_count": {
+   "address": 53603,
+   "type": "|u1"
+  },
+  "party1_level": {
+   "address": 53644,
+   "type": "|u1"
+  },
+  "party2_level": {
+   "address": 53688,
+   "type": "|u1"
+  },
+  "party3_level": {
+   "address": 53732,
+   "type": "|u1"
+  },
+  "party4_level": {
+   "address": 53776,
+   "type": "|u1"
+  },
+  "party5_level": {
+   "address": 53820,
+   "type": "|u1"
+  },
+  "party6_level": {
+   "address": 53864,
+   "type": "|u1"
+  },
+  "party1_current_hp": {
+   "address": 53612,
+   "type": "<u2"
+  },
+  "party2_current_hp": {
+   "address": 53656,
+   "type": "<u2"
+  },
+  "party3_current_hp": {
+   "address": 53700,
+   "type": "<u2"
+  },
+  "party4_current_hp": {
+   "address": 53744,
+   "type": "<u2"
+  },
+  "party5_current_hp": {
+   "address": 53788,
+   "type": "<u2"
+  },
+  "party6_current_hp": {
+   "address": 53832,
+   "type": "<u2"
+  },
+  "owned_0": {
+   "address": 54007,
+   "type": "|u1"
+  },
+  "owned_1": {
+   "address": 54008,
+   "type": "|u1"
+  },
+  "owned_2": {
+   "address": 54009,
+   "type": "|u1"
+  },
+  "owned_3": {
+   "address": 54010,
+   "type": "|u1"
+  },
+  "owned_4": {
+   "address": 54011,
+   "type": "|u1"
+  },
+  "owned_5": {
+   "address": 54012,
+   "type": "|u1"
+  },
+  "owned_6": {
+   "address": 54013,
+   "type": "|u1"
+  },
+  "owned_7": {
+   "address": 54014,
+   "type": "|u1"
+  },
+  "owned_8": {
+   "address": 54015,
+   "type": "|u1"
+  },
+  "owned_9": {
+   "address": 54016,
+   "type": "|u1"
+  },
+  "owned_10": {
+   "address": 54017,
+   "type": "|u1"
+  },
+  "owned_11": {
+   "address": 54018,
+   "type": "|u1"
+  },
+  "owned_12": {
+   "address": 54019,
+   "type": "|u1"
+  },
+  "owned_13": {
+   "address": 54020,
+   "type": "|u1"
+  },
+  "owned_14": {
+   "address": 54021,
+   "type": "|u1"
+  },
+  "owned_15": {
+   "address": 54022,
+   "type": "|u1"
+  },
+  "owned_16": {
+   "address": 54023,
+   "type": "|u1"
+  },
+  "owned_17": {
+   "address": 54024,
+   "type": "|u1"
+  },
+  "owned_18": {
+   "address": 54025,
+   "type": "|u1"
+  },
+  "battle_type": {
+   "address": 53335,
+   "type": "|u1"
+  }
+ }
+}
