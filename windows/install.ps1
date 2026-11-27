@@ -31,6 +31,7 @@ $env:UV_PYTHON_INSTALL_DIR = Join-Path $Home_ "python"
 $env:UV_CACHE_DIR = Join-Path $Home_ "cache"
 $env:UV_PYTHON_PREFERENCE = "only-managed"
 $env:UV_LINK_MODE = "copy"
+$env:UV_PYTHON_INSTALL_BIN = "0"   # don't add python.exe shortcuts to the user's profile
 $env:PYTHONUTF8 = "1"
 
 function Say($text, $color = "White") { Write-Host ""; Write-Host "  $text" -ForegroundColor $color }
@@ -47,6 +48,13 @@ function Download($url, $dest) {
     if ($LASTEXITCODE -ne 0) { return $false }
     Move-Item -Force "$dest.part" $dest
     return $true
+}
+function PyRun([string]$code) {
+    # exit code of a snippet run by the app's Python, or -1 if that Python doesn't exist yet
+    # (PowerShell leaves $LASTEXITCODE alone when the program is missing)
+    if (-not (Test-Path $Py)) { return -1 }
+    & $Py -c $code *> $null
+    return $LASTEXITCODE
 }
 function StopEngine {
     # the app server, training runs and their game-copy processes all run from Game Learner's folder
@@ -111,20 +119,21 @@ if (-not (Test-Path $Uv)) {
 }
 & $Uv python install $PyVersion
 if ($LASTEXITCODE -ne 0) { Fail "Couldn't set up Python. Check your internet connection and run setup again." }
-& $Py -c "import sys" *> $null
-if ($LASTEXITCODE -ne 0) {
+if ((PyRun "import sys") -ne 0) {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $App ".venv")
     & $Uv venv --seed --python $PyVersion (Join-Path $App ".venv")
-    if ($LASTEXITCODE -ne 0) { Fail "Couldn't create Game Learner's Python environment." }
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $Py)) { Fail "Couldn't create Game Learner's Python environment." }
 }
 Say "Python ready." "Green"
 
 # ------------------------------------------------------------------ 3. libraries
 Step 3 "Installing the AI library, emulator engine and app (5-15 minutes the first time)"
 $gpu = (Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match "NVIDIA" } | Select-Object -First 1).Name
-& $Py -c "import torch, sys; sys.exit(0 if torch.cuda.is_available() else 3)" *> $null
-$torchState = $LASTEXITCODE   # 0 = GPU build working, 3 = CPU build, other = missing
-if ($gpu -and $torchState -ne 0) {
+# 0 = GPU build working, 4 = GPU build but the driver can't use it, 3 = CPU build, other = missing
+$torchState = PyRun "import torch, sys; sys.exit(0 if torch.cuda.is_available() else (4 if torch.version.cuda else 3))"
+if ($gpu -and $torchState -eq 4) {
+    Say "The GPU version of the AI library is installed, but Windows' NVIDIA driver can't run it. Update your NVIDIA driver to train on the GPU (it will use the CPU until then)." "Yellow"
+} elseif ($gpu -and $torchState -ne 0) {
     Say "Found ${gpu}: installing the GPU version of the AI library (about 2.5 GB, be patient)..." "Green"
     & $Uv pip install --python $Py --reinstall-package torch torch --index-url https://download.pytorch.org/whl/cu128
     if ($LASTEXITCODE -ne 0) { Fail "Installing the AI library failed (see the messages above). Check your internet connection and run setup again." }
