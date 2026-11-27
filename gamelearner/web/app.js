@@ -5,8 +5,15 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<'
 const fmt = (v) => v == null || !isFinite(v) ? '–' : GLChart.fmtNum(v);
 const main = $('#main');
 
+// Thrown when you've moved to another page while a request for the old one was in flight:
+// the old page stops right there instead of drawing over the new one.
+class PageLeft extends Error { constructor() { super('page left'); this.name = 'PageLeft'; } }
+window.addEventListener('unhandledrejection', (e) => { if (e.reason instanceof PageLeft) e.preventDefault(); });
+let pageTicket = 0;
+
 const api = {
   async req(method, url, body, isForm) {
+    const ticket = pageTicket;
     const opt = { method, headers: {} };
     if (body !== undefined) {
       if (isForm) opt.body = body; else { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
@@ -14,6 +21,7 @@ const api = {
     const r = await fetch(url, opt);
     let data = null;
     try { data = await r.json(); } catch { /* not json */ }
+    if (ticket !== pageTicket && method === 'GET') throw new PageLeft();
     if (!r.ok) throw new Error((data && data.error) || `${r.status} ${r.statusText}`);
     return data;
   },
@@ -29,7 +37,7 @@ function toast(html, kind = '', ms = 4500) {
   if (ms) setTimeout(() => t.remove(), ms);
   return t;
 }
-const fail = (e) => toast(esc(e.message || e), 'bad', 7000);
+const fail = (e) => { if (!(e instanceof PageLeft)) toast(esc(e.message || e), 'bad', 7000); };
 
 function modal({ title, body, actions = [], wide = false, onClose }) {
   const bg = document.createElement('div');
@@ -153,7 +161,7 @@ function hookSoundButton() {
 }
 
 async function refreshLive() {
-  try { const st = await api.get('/api/stream'); $('#liveDot').classList.toggle('hidden', !st.live); G.stream = st; } catch { }
+  try { const st = await api.get('/api/stream'); $('#liveDot').classList.toggle('hidden', !(st.live && st.to_server)); G.stream = st; } catch { }
 }
 setInterval(refreshLive, 5000);
 
@@ -162,6 +170,7 @@ const pages = {};
 function go(path) { location.hash = '#/' + path; }
 async function route() {
   G.cleanup.forEach(f => { try { f(); } catch { } }); G.cleanup = [];
+  const ticket = ++pageTicket;
   $$('.modal-bg').forEach(m => m.remove());
   $('#tip').classList.add('hidden');
   const [name, ...rest] = (location.hash.replace(/^#\/?/, '') || 'library').split('/');
@@ -171,13 +180,27 @@ async function route() {
   main.scrollTop = 0;
   const fn = pages[name] || pages.library;
   try { await fn(decodeURIComponent(arg || ''), new URLSearchParams(query || location.hash.split('?')[1] || '')); }
-  catch (e) { fail(e); }
+  catch (e) { if (ticket === pageTicket) fail(e); }
 }
 window.addEventListener('hashchange', route);
 $$('.nav').forEach(n => n.addEventListener('click', () => go(n.dataset.page)));
 
-function every(ms, fn) { const id = setInterval(fn, ms); G.cleanup.push(() => clearInterval(id)); }
-function stream(img, url) { img.src = url; G.cleanup.push(() => { img.src = ''; img.removeAttribute('src'); }); }
+function every(ms, fn) {
+  const ticket = pageTicket;
+  const id = setInterval(() => { if (ticket !== pageTicket) clearInterval(id); else fn(); }, ms);
+  G.cleanup.push(() => clearInterval(id));
+}
+// Live video (MJPEG) holds a connection open; browsers allow only ~6 per site, so every
+// stream must be closed when its page goes away or the app stops loading.
+function stream(img, url) {
+  if (!img || !img.isConnected) return;
+  img.src = url;
+  const stop = () => { img.src = 'data:,'; img.removeAttribute('src'); };
+  G.cleanup.push(stop);
+  const ticket = pageTicket;
+  const watch = setInterval(() => { if (ticket !== pageTicket || !img.isConnected) { stop(); clearInterval(watch); } }, 1000);
+  G.cleanup.push(() => clearInterval(watch));
+}
 
 /* ================================================================ LIBRARY */
 const ROM_EXT = '.zip,.sfc,.smc,.gba,.gb,.gbc,.nes,.md,.gen,.smd,.sms,.gg,.pce,.a26,.32x,.n64,.z64,.v64,.nds';
@@ -875,140 +898,176 @@ const KEY_HELP = {
 pages.live = async () => {
   const st = await api.get('/api/stream'); G.stream = st;
   const S = st.settings;
-  const can = { training: !!st.active_training, session: ['watch', 'play'].includes(st.session) };
-  const srcDefault = st.source || (can.session ? 'session' : can.training ? 'training' : 'session');
+  const platName = (k) => st.platforms[k]?.name || 'stream';
+  // what's on stream: "training" (AI learning), "watch" (one AI / you on the Play screen), "turns" (rotation)
+  let mode = st.rotation?.running ? 'turns'
+    : st.live ? (st.source === 'training' ? 'training' : 'watch')
+    : ['watch', 'play'].includes(st.session) ? 'watch' : st.active_training ? 'training' : 'watch';
+  const runs = st.rotatable || [];
+  const runOpts = (sel) => runs.map(r => `<option value="${esc(r.name)}" ${r.name === sel ? 'selected' : ''}>${esc(r.label)}</option>`).join('');
   main.innerHTML = `<div class="page">
     <div class="page-head"><div class="grow"><h1>Go live</h1>
-      <p>Stream to YouTube, Twitch and others while the AI learns. Streaming saves nothing to disk.</p></div>
+      <p>Stream to YouTube, Twitch and others. The preview below is only on this PC until you press Go live.</p></div>
       <span id="liveState"></span></div>
     <div class="grid" style="grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);align-items:start">
       <div class="stack">
-        <div class="card"><div class="chart-head"><h2>What viewers see</h2><div class="legend" id="liveStats"></div></div>
-          <div class="screen" id="lvScreen" style="aspect-ratio:16/9"><div class="empty" id="lvEmpty">Pick what to stream on the right. The preview starts by itself.</div></div></div>
-        <div class="card"><h2>Take turns</h2><p class="small muted" style="margin:-4px 0 8px">Each AI you tick plays its game for a few minutes, then the next one takes over. The stream stays connected through every switch. Starting something on Watch or Play yourself ends the rotation. You can also switch games by hand there while live, and the stream follows.</p>
-          <div class="stack" id="rotList" style="max-height:180px;overflow:auto">${(st.rotatable || []).map(r =>
-            `<label class="check"><input type="checkbox" value="${esc(r.name)}" ${(st.rotation.runs || []).includes(r.name) ? 'checked' : ''}><div>${esc(r.label)}<span>${esc(r.name)}</span></div></label>`).join('') || '<div class="small muted">No trained AIs yet. Train one first.</div>'}</div>
-          <div class="row wrap" style="margin-top:8px"><label class="field">Each plays for <select id="rotMin">${[3, 5, 10, 15, 30, 60].map(m => `<option value="${m}" ${m === (st.rotation.minutes || 10) ? 'selected' : ''}>${m} min</option>`).join('')}</select></label>
-            <span class="spacer"></span><button class="btn hidden" id="rotSkip">Next game ⏭</button><button class="btn hidden" id="rotStop">Stop rotation</button><button class="btn primary" id="rotStart">Start rotation</button></div>
-          <div class="small muted" id="rotState"></div></div>
-        <div class="card"><h2>Using OBS instead?</h2><p class="small muted" style="margin:-4px 0 8px">Add a <b>Browser Source</b> in OBS with this address (1280 × 720), then press <b>Start for OBS</b>. It keeps running after you leave this page. Game audio is not sent to OBS this way; use the app's sound with OBS's desktop audio.</p>
-          <div class="row"><input type="text" readonly value="http://127.0.0.1:8765/broadcast" style="flex:1" id="obsUrl"><button class="btn" id="copyObs">Copy</button><button class="btn" id="lvObs">Start for OBS</button></div></div>
+        <div class="card"><div class="chart-head"><h2>What viewers will see</h2><div class="legend" id="liveStats"></div></div>
+          <div class="screen" id="lvScreen" style="aspect-ratio:16/9"><div class="empty">Choose what to show on the right.</div></div>
+          <div class="small" id="lvStatus" style="margin-top:10px"></div></div>
+        <details class="card"><summary><b>Using OBS instead?</b></summary>
+          <p class="small muted">Add a <b>Browser Source</b> in OBS with this address (1280 × 720), then press <b>Send to OBS</b>. It keeps running after you leave this page. Game audio isn't included this way; capture the app's sound with OBS's desktop audio.</p>
+          <div class="row"><input type="text" readonly value="http://127.0.0.1:8765/broadcast" style="flex:1" id="obsUrl"><button class="btn" id="copyObs">Copy</button><button class="btn" id="lvObs">Send to OBS</button></div></details>
+        <details class="card"><summary class="small muted">Stream log (for troubleshooting)</summary><pre class="log" id="lvLog"></pre></details>
       </div>
       <div class="card"><div class="stack">
-        <h2>1 · What to stream</h2>
-        <div class="choice-grid" id="lvSrc" style="grid-template-columns:1fr 1fr">
-          <div class="choice ${srcDefault === 'training' ? 'on' : ''}" data-v="training"><b>AI training</b><span>${can.training ? 'Game copy #1, sped up, with the learning curve. No game audio (it runs faster than real time).' : 'Nothing is training right now.'}</span></div>
-          <div class="choice ${srcDefault === 'session' ? 'on' : ''}" data-v="session"><b>Watch / Play screen</b><span>${can.session ? 'Real-time, with game audio.' : 'Start something on <a href="#/watch">Watch</a> or <a href="#/play">Play</a>, then click Go live… there.'}</span></div>
+        <h2>1 · What to show</h2>
+        <div class="stack" id="lvModes">
+          <div class="choice" data-mode="watch"><b>An AI playing (or you)</b><span>Real time, with game sound.</span>
+            <div class="mode-body"><div class="row"><select id="lvRun" style="flex:1">${runOpts(st.rotation?.now)}</select><button class="btn primary" id="lvShow">Show</button></div>
+              <div class="tiny" id="lvWatchNote"></div></div></div>
+          <div class="choice" data-mode="training"><b>The AI learning right now</b><span>Sped up, with the learning curve. No game sound (it plays faster than real time).</span>
+            <div class="mode-body tiny" id="lvTrainNote"></div></div>
+          <div class="choice" data-mode="turns"><b>Take turns</b><span>Several AIs, each plays for a few minutes, then the next. The stream never drops.</span>
+            <div class="mode-body"><div class="stack" id="rotList" style="max-height:150px;overflow:auto">${runs.map(r =>
+              `<label class="check"><input type="checkbox" value="${esc(r.name)}" ${(st.rotation?.runs || []).includes(r.name) ? 'checked' : ''}><div>${esc(r.label)}</div></label>`).join('') || '<div class="small muted">No trained AIs yet.</div>'}</div>
+              <div class="row wrap" style="margin-top:8px"><label class="field">Each plays <select id="rotMin">${[3, 5, 10, 15, 30, 60].map(m =>
+                `<option value="${m}" ${m === (st.rotation?.minutes || 10) ? 'selected' : ''}>${m} min</option>`).join('')}</select></label>
+                <span class="spacer"></span><button class="btn hidden" id="rotSkip">Next ⏭</button><button class="btn primary" id="rotStart">Start</button></div>
+              <div class="tiny" id="rotState"></div></div></div>
         </div>
-        <div class="tiny">Click one to see it in the preview. While you're live, clicking the other switches the stream to it right away.</div>
-        <h2 style="margin-top:12px">2 · Where</h2>
-        ${seg('platform', Object.entries(st.platforms).map(([k, v]) => [k, v.name]), S.platform)}
-        <div class="small muted" id="keyHelp"></div>
-        <label class="field">Server URL<input type="text" id="lvUrl" value="${esc(S.url)}"></label>
-        <label class="field">Stream key<input type="password" id="lvKey" placeholder="${S.has_key ? 'Saved (' + esc(S.key) + '). Paste a new one to replace it.' : 'Paste your stream key'}" autocomplete="off"></label>
-        <div class="tiny">The key is saved on this PC only and never shown in full.${S.has_key ? ' <a href="#" id="forgetKey">Forget saved key</a>' : ''}</div>
-        <h2 style="margin-top:12px">3 · Look</h2>
-        <div class="row wrap"><label class="field">Quality ${seg('quality', [['480p', '480p'], ['720p', '720p'], ['1080p', '1080p']], S.quality)}</label>
-          <label class="field">Frame rate ${seg('fps', [[30, '30'], [60, '60']], S.fps)}</label></div>
-        <label class="field">Title on stream<input type="text" id="lvTitle" value="${esc(S.title)}" placeholder="Defaults to the game's name"></label>
-        <label class="field">Subtitle<input type="text" id="lvSub" value="${esc(S.subtitle)}" placeholder="An AI teaching itself to play"></label>
-        <div class="row wrap small">
-          <label class="check"><input type="checkbox" id="oPanel" ${S.panel ? 'checked' : ''}><div>Stats panel</div></label>
-          <label class="check"><input type="checkbox" id="oChart" ${S.chart ? 'checked' : ''}><div>Learning curve</div></label>
-          <label class="check"><input type="checkbox" id="oThink" ${S.thinking ? 'checked' : ''}><div>"AI is thinking"</div></label>
-          <label class="check"><input type="checkbox" id="oBadge" ${S.badge ? 'checked' : ''}><div>LIVE badge</div></label></div>
+        <h2 style="margin-top:8px">2 · Where</h2>
+        <div id="whereShort" class="row ${S.has_key ? '' : 'hidden'}"><span><b>${esc(platName(S.platform))}</b> · stream key saved ✓</span><span class="spacer"></span><a href="#" id="whereEdit">Change</a></div>
+        <div id="whereFull" class="stack ${S.has_key ? 'hidden' : ''}">
+          ${seg('platform', Object.entries(st.platforms).map(([k, v]) => [k, v.name]), S.platform)}
+          <div class="small muted" id="keyHelp"></div>
+          <label class="field">Stream key<input type="password" id="lvKey" placeholder="${S.has_key ? 'Saved (' + esc(S.key) + '). Paste a new one to replace it.' : 'Paste your stream key'}" autocomplete="off"></label>
+          <details><summary class="tiny">Server address (only change for Kick or a custom server)</summary><label class="field"><input type="text" id="lvUrl" value="${esc(S.url)}"></label></details>
+          <div class="tiny">The key is saved on this PC only and never shown in full.${S.has_key ? ' <a href="#" id="forgetKey">Forget saved key</a>' : ''}</div></div>
+        <details><summary><b>3 · Look</b> <span class="tiny muted">(changes show up right away)</span></summary><div class="stack" style="margin-top:8px">
+          <label class="field">Title on stream<input type="text" id="lvTitle" value="${esc(S.title)}" placeholder="Defaults to the game's name"></label>
+          <label class="field">Subtitle<input type="text" id="lvSub" value="${esc(S.subtitle)}" placeholder="An AI teaching itself to play"></label>
+          <div class="row wrap small">
+            <label class="check"><input type="checkbox" id="oPanel" ${S.panel ? 'checked' : ''}><div>Stats panel</div></label>
+            <label class="check"><input type="checkbox" id="oChart" ${S.chart ? 'checked' : ''}><div>Learning curve</div></label>
+            <label class="check"><input type="checkbox" id="oThink" ${S.thinking ? 'checked' : ''}><div>"AI is thinking"</div></label>
+            <label class="check"><input type="checkbox" id="oBadge" ${S.badge ? 'checked' : ''}><div>LIVE badge</div></label></div>
+          <div class="row wrap"><label class="field">Quality ${seg('quality', [['480p', '480p'], ['720p', '720p'], ['1080p', '1080p']], S.quality)}</label>
+            <label class="field">Frame rate ${seg('fps', [[30, '30'], [60, '60']], S.fps)}</label></div>
+          <div class="tiny">Quality and frame rate apply the next time you go live.</div></div></details>
         <div id="lvErr"></div>
-        <div class="row" style="margin-top:6px"><span class="small muted" id="lvHint">The preview isn't sent anywhere until you press Go live.</span><span class="spacer"></span>
-          <button class="btn big hidden" id="lvStop">■ End stream</button>
-          <button class="btn primary big" id="lvGo" style="background:var(--bad);border-color:var(--bad)">● Go live</button></div>
-        <div class="callout small">Want to save disk space? Turn off "Milestone videos" and "Training timelapse" when you start training. Streaming doesn't need them.</div>
-      </div></div></div>
-    <details class="card" style="margin-top:16px"><summary class="small muted">Stream log</summary><pre class="log" id="lvLog"></pre></details></div>`;
-  const plat = () => segVal(main, 'platform');
+        <button class="btn primary big" id="lvGo" style="width:100%;background:var(--bad);border-color:var(--bad)">● Go live</button>
+        <button class="btn big hidden" id="lvStop" style="width:100%">■ End stream</button>
+      </div></div></div></div>`;
+
+  // ---------- small helpers
+  const plat = () => segVal(main, 'platform') || S.platform;
   const showHelp = () => { $('#keyHelp').innerHTML = KEY_HELP[plat()] || ''; };
   showHelp();
-  $('[data-seg="platform"]').addEventListener('change', () => { $('#lvUrl').value = st.platforms[plat()].url; showHelp(); });
-  $('#lvSrc').onclick = (e) => { const c = e.target.closest('.choice'); if (!c || e.target.closest('a')) return; $$('#lvSrc .choice').forEach(x => x.classList.remove('on')); c.classList.add('on'); };
+  $('[data-seg="platform"]').addEventListener('change', () => { $('#lvUrl').value = st.platforms[plat()].url; showHelp(); render(); });
+  $('#whereEdit').onclick = (e) => { e.preventDefault(); $('#whereShort').classList.add('hidden'); $('#whereFull').classList.remove('hidden'); };
   $('#copyObs').onclick = () => { navigator.clipboard?.writeText($('#obsUrl').value); toast('Copied.'); };
   $('#forgetKey') && ($('#forgetKey').onclick = async (e) => { e.preventDefault(); await api.post('/api/stream/forget_key'); toast('Stream key forgotten.'); route(); });
-  const body = (mode) => ({ mode, source: $('#lvSrc .on')?.dataset.v || 'training', platform: plat(), url: $('#lvUrl').value.trim(),
-    key: $('#lvKey').value.trim(), quality: segVal(main, 'quality'), fps: +segVal(main, 'fps'),
-    title: $('#lvTitle').value, subtitle: $('#lvSub').value, panel: $('#oPanel').checked, chart: $('#oChart').checked,
-    thinking: $('#oThink').checked, badge: $('#oBadge').checked });
-  let showing = false, starting = false, obs = false;
-  const chosen = () => $('#lvSrc .on')?.dataset.v || 'training';
-  const available = (src, s) => src === 'training' ? !!s.active_training : ['watch', 'play'].includes(s.session);
+  const look = () => ({ title: $('#lvTitle').value, subtitle: $('#lvSub').value, panel: $('#oPanel').checked,
+    chart: $('#oChart').checked, thinking: $('#oThink').checked, badge: $('#oBadge').checked });
+  ['lvTitle', 'lvSub', 'oPanel', 'oChart', 'oThink', 'oBadge'].forEach(id => $('#' + id).addEventListener('change', () => api.post('/api/stream/look', look()).catch(() => {})));
+  const source = () => mode === 'training' ? 'training' : 'session';
+  const body = (m) => ({ mode: m, source: source(), platform: plat(), url: $('#lvUrl').value.trim(), key: $('#lvKey').value.trim(),
+    quality: segVal(main, 'quality'), fps: +segVal(main, 'fps'), ...look() });
+  let s = st, showing = false, busy = false, obs = false, ended = false;
+  const ready = () => mode === 'training' ? !!s.active_training : ['watch', 'play'].includes(s.session);
   const showPreview = () => { if (showing) return; showing = true; $('#lvScreen').innerHTML = '<img id="lvImg" alt="">'; stream($('#lvImg'), '/api/stream/preview.mjpg?' + Date.now()); };
-  const hidePreview = (text) => { showing = false; $('#lvScreen').innerHTML = `<div class="empty">${text}</div>`; };
-  const start = async (mode, quiet = false) => {
-    if (starting) return; starting = true;
+  const blank = (text) => { showing = false; $('#lvScreen').innerHTML = `<div class="empty">${text}</div>`; };
+
+  // ---------- keep the stream/preview pointed at the chosen thing
+  const sync = async () => {
+    if (busy || ended) return;  // after End stream, wait until you choose something again
+    if (!ready()) { if (!s.live) blank(mode === 'training' ? 'Nothing is training right now.' : 'Pick an AI above and press <b>Show</b>.'); return; }
+    busy = true;
     try {
-      await api.post('/api/stream/start', body(mode));
-      if (mode === 'server') $('#lvKey').value = '';
-      showPreview(); await poll();
-      if (mode === 'server') toast('Connecting… your stream usually appears on the site within 10–30 seconds.', '', 8000);
-    } catch (e) { if (!quiet) fail(e); } finally { starting = false; }
+      if (!s.live) await api.post('/api/stream/start', body('obs'));        // a local preview
+      else if (s.source !== source()) await api.post('/api/stream/source', { source: source() });  // live: switch, no reconnect
+      showing = false; showPreview();
+    } catch (e) { fail(e); } finally { busy = false; }
   };
-  // the preview follows whatever is picked; while live, picking switches the stream itself
-  const follow = async (s) => {
-    const src = chosen();
-    if (s.live && s.source !== src) {
-      if (!available(src, s)) return;
-      try { await api.post('/api/stream/source', { source: src }); showing = false; showPreview(); } catch (e) { fail(e); }
-    } else if (!s.live) {
-      if (available(src, s)) start('obs', true);
-      else hidePreview(src === 'training' ? 'Nothing is training right now. Start training, or pick the Watch / Play screen.'
-        : 'Nothing is on the Watch or Play screen. Start something there, then click <b>Go live…</b> on that page.');
-    }
+  const setMode = async (m) => { mode = m; ended = false; render(); await sync(); await poll(); };
+  $('#lvModes').addEventListener('click', (e) => {
+    const c = e.target.closest('.choice'); if (!c || e.target.closest('button, select, input, label, a')) return;
+    if (c.dataset.mode !== mode) setMode(c.dataset.mode);
+  });
+  $('#lvShow').onclick = async () => {
+    if (!$('#lvRun').value) return;
+    try { await api.post('/api/session/watch', { run: $('#lvRun').value, model: 'best' }); mode = 'watch'; ended = false; s = await api.get('/api/stream'); render(); await sync(); }
+    catch (e) { fail(e); }
   };
-  $('#lvSrc').addEventListener('click', (e) => { if (e.target.closest('.choice') && !e.target.closest('a')) api.get('/api/stream').then(follow).catch(() => {}); });
-  $('#lvObs').onclick = () => { obs = true; start('obs'); toast('Running for OBS. It keeps going after you leave this page; stop it here with End stream.'); };
-  $('#lvGo').onclick = () => start('server');
-  const pickSource = (v) => { $$('#lvSrc .choice').forEach(x => x.classList.toggle('on', x.dataset.v === v)); };
   $('#rotStart').onclick = async () => {
-    const runs = $$('#rotList input:checked').map(i => i.value);
-    try {
-      await api.post('/api/stream/rotation', { runs, minutes: +$('#rotMin').value });
-      pickSource('session'); toast('Rotation started. The first game is loading.'); setTimeout(poll, 1500);
-    } catch (e) { fail(e); }
+    try { await api.post('/api/stream/rotation', { runs: $$('#rotList input:checked').map(i => i.value), minutes: +$('#rotMin').value }); mode = 'turns'; ended = false; toast('Taking turns. The first game is loading.'); setTimeout(async () => { await poll(); await sync(); }, 2500); }
+    catch (e) { fail(e); }
   };
-  $('#rotStop').onclick = async () => { await api.post('/api/stream/rotation', { stop: true }); poll(); };
-  $('#rotSkip').onclick = async () => { await api.post('/api/stream/rotation', { skip: true }); setTimeout(poll, 1500); };
-  $('#lvStop').onclick = async () => { await api.post('/api/stream/stop'); obs = false; hidePreview('Stream ended.'); poll(); };
-  const poll = async () => {
-    const s = await api.get('/api/stream').catch(() => null); if (!s) return; G.stream = s;
-    $('#liveDot').classList.toggle('hidden', !s.live);
+  $('#rotSkip').onclick = async () => { await api.post('/api/stream/rotation', { skip: true }); setTimeout(poll, 2000); };
+  $('#lvObs').onclick = async () => { if (!ready()) return toast('Choose what to show first.'); obs = true; ended = false; await api.post('/api/stream/start', body('obs')).catch(fail); showPreview(); toast('Sending to OBS. It keeps running after you leave this page; press End stream to stop.'); poll(); };
+  $('#lvGo').onclick = async () => {
+    if (!ready()) return toast(mode === 'training' ? 'Nothing is training right now.' : 'Pick an AI and press Show first.');
+    busy = true; ended = false;
+    try {
+      await api.post('/api/stream/start', body('server')); $('#lvKey').value = '';
+      showing = false; showPreview();
+      toast('Connecting… your stream usually appears on ' + platName(plat()) + ' within 10–30 seconds.', '', 8000);
+    } catch (e) { fail(e); } finally { busy = false; }
+    poll();
+  };
+  $('#lvStop').onclick = async () => {
+    ended = true; $('#lvStop').disabled = true; $('#lvStop').textContent = 'Ending…';
+    try {
+      await api.post('/api/stream/stop');
+      if ((s.rotation || {}).running) await api.post('/api/stream/rotation', { stop: true });
+    } catch (e) { fail(e); }
+    obs = false; $('#lvStop').disabled = false; $('#lvStop').textContent = '■ End stream';
+    blank('Stream ended. Choose something above to see the preview again.'); toast('Stream ended.'); poll();
+  };
+
+  // ---------- draw the current state
+  const render = () => {
     const onAir = s.live && s.to_server;
-    $('#liveState').innerHTML = s.live ? (onAir ? `<span class="badge red"><i class="pulse"></i>LIVE · ${duration(s.seconds)}</span>` : '<span class="badge">Preview · not live yet</span>') : '';
-    $('#lvStop').classList.toggle('hidden', !(onAir || obs));
+    $$('#lvModes .choice').forEach(c => c.classList.toggle('on', c.dataset.mode === mode));
+    const rot = s.rotation || {};
+    const lbl = (n) => runs.find(r => r.name === n)?.label || n || '';
+    $('#lvWatchNote').innerHTML = s.session === 'play' ? 'You are playing on the <a href="#/play">Play</a> screen; that\'s what will be shown.'
+      : s.session === 'watch' && !rot.running ? 'Showing the AI from the Watch screen. Pick another and press Show to switch, even while live.'
+      : runs.length ? 'Or <a href="#/play">play yourself</a> and come back here.' : 'Train an AI first, or <a href="#/play">play yourself</a>.';
+    $('#lvTrainNote').innerHTML = s.active_training ? `Training: <b>${esc(s.active_training)}</b>` : 'Nothing is training right now. <a href="#/train">Start training</a>.';
+    $('#rotStart').textContent = rot.running ? 'Restart' : 'Start';
+    $('#rotSkip').classList.toggle('hidden', !rot.running);
+    $('#rotState').innerHTML = rot.running ? `Now: <b>${esc(lbl(rot.now))}</b> · next: ${esc(lbl(rot.next))} in ${duration(rot.next_in)}${rot.error ? ` · <span style="color:var(--bad)">${esc(rot.error)}</span>` : ''}` : '';
+    $('#liveState').innerHTML = onAir ? `<span class="badge red"><i class="pulse"></i>LIVE · ${duration(s.seconds)}</span>`
+      : s.live ? `<span class="badge">${obs ? 'Sending to OBS' : 'Preview'} · not live</span>` : '';
     $('#lvGo').classList.toggle('hidden', onAir);
-    $('#lvGo').textContent = '● Go live on ' + (st.platforms[plat()]?.name || 'stream');
-    $('#lvHint').textContent = onAir ? 'You are live. Pick a different source above to switch what viewers see.' : "The preview isn't sent anywhere until you press Go live.";
-    $('#liveStats').innerHTML = s.live ? `<span>${s.quality} · ${s.frames.toLocaleString()} frames${onAir ? ' sent' : ''}</span>` : '';
+    $('#lvGo').textContent = '● Go live on ' + platName(plat());
+    $('#lvGo').disabled = busy;
+    $('#lvStop').classList.toggle('hidden', !(onAir || obs || (s.rotation || {}).running));
+    $('#lvStatus').innerHTML = onAir ? `<b style="color:var(--bad)">You're live on ${esc(platName(s.platform || plat()))}.</b> Viewers see the picture above. Switching what to show keeps the stream going.`
+      : !ready() ? '' : `<span class="muted">Preview only. Nothing is being sent yet.</span>`;
+    $('#liveStats').innerHTML = s.live ? `<span>${s.quality} · ${s.frames.toLocaleString()} frames</span>` : '';
     $('#lvErr').innerHTML = s.error ? `<div class="callout bad">${esc(s.error)}</div>` : '';
     $('#lvLog').textContent = (s.log || []).join('\n') || 'Nothing yet.';
-    const rot = s.rotation || {};
-    $('#rotStart').textContent = rot.running ? 'Restart with these' : 'Start rotation';
-    $('#rotStop').classList.toggle('hidden', !rot.running); $('#rotSkip').classList.toggle('hidden', !rot.running);
-    const lbl = (n) => (s.rotatable || []).find(r => r.name === n)?.label || n;
-    $('#rotState').innerHTML = rot.running
-      ? `Now playing: <b>${esc(lbl(rot.now))}</b> · next: ${esc(lbl(rot.next))} in ${duration(rot.next_in)}${rot.error ? ` · <span style="color:var(--bad)">${esc(rot.error)}</span>` : ''}`
-      : '';
-    if (rot.running && chosen() !== 'session') pickSource('session');
-    if (s.live) showPreview();
-    if (!onAir && !starting) follow(s);  // start the preview as soon as the picked source is ready
-    return s;
   };
-  // leaving the page: a preview that isn't on air or feeding OBS stops, and so does a game kept only for it
+  const poll = async () => {
+    const n = await api.get('/api/stream').catch(() => null); if (!n) return;
+    s = n; G.stream = n;
+    $('#liveDot').classList.toggle('hidden', !(n.live && n.to_server));  // only when actually on air
+    if (n.rotation?.running && mode !== 'turns') mode = 'turns';
+    render();
+    if (n.live) showPreview();
+    if (!busy && !ended && (!n.live || n.source !== source())) sync();
+  };
+  // leaving: a preview that isn't on air, going to OBS or taking turns is stopped (and so is a game started only for it)
   G.cleanup.push(() => {
-    const s = G.stream || {};
-    if (s.live && !s.to_server && !obs && !(s.rotation && s.rotation.running)) {
+    const c = G.stream || {};
+    if (c.live && !c.to_server && !obs && !(c.rotation && c.rotation.running)) {
       api.post('/api/stream/stop');
-      if (s.source === 'session' && !location.hash.match(/^#\/(watch|play)/)) api.post('/api/session/stop');
+      if (c.source === 'session' && !location.hash.match(/^#\/(watch|play)/)) api.post('/api/session/stop');
     }
   });
-  $('[data-seg="platform"]').addEventListener('change', poll);
-  await poll();
+  render(); await sync(); await poll();
   every(2000, poll);
 };
 

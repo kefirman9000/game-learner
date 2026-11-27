@@ -145,24 +145,25 @@ class Broadcaster:
             except OSError:
                 pass
         p, self.proc = self.proc, None
+        sock, self.audio_sock = self.audio_sock, None
+        if sock:  # unblocks the audio thread right away
+            try:
+                sock.close()
+            except OSError:
+                pass
         if p:
             try:
                 p.stdin.close()
             except OSError:
                 pass
             try:
-                p.wait(timeout=5)
+                p.wait(timeout=2)  # lets ffmpeg send the end of the stream cleanly
             except subprocess.TimeoutExpired:
                 p.kill()
+        deadline = time.time() + 2
         for t in self._threads:
-            t.join(timeout=3)
+            t.join(timeout=max(0.05, deadline - time.time()))
         self._threads = []
-        sock, self.audio_sock = self.audio_sock, None
-        if sock:
-            try:
-                sock.close()
-            except OSError:
-                pass
 
     def status(self):
         alive = self.proc is not None and self.proc.poll() is None

@@ -914,6 +914,19 @@ def api_stream_rotation():
     return jsonify(rotation.status())
 
 
+@app.post("/api/stream/look")
+def api_stream_look():
+    """Overlay changes (title, panels...) apply to a running stream right away."""
+    b = request.json or {}
+    s = load_settings()
+    for k in ("panel", "chart", "thinking", "badge", "title", "subtitle"):
+        if k in b:
+            s["stream"][k] = b[k]
+            broadcaster.cfg[k] = b[k]
+    save_settings(s)
+    return jsonify(ok=True)
+
+
 @app.post("/api/stream/source")
 def api_stream_source():
     """Switch what's on stream without restarting it (viewers stay connected)."""
