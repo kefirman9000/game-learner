@@ -133,6 +133,9 @@ class WatchSession(Session):
 
     def __init__(self, run: Path, model_name: str = "best", deterministic=False, speed=1.0):
         super().__init__()
+        self.smart = model_name == "smartest"   # newest brain, mostly its top choice, refreshed as it trains
+        if self.smart:
+            model_name, deterministic = "latest", "mostly"
         self.run_dir, self.model_name, self.deterministic = Path(run), model_name, deterministic
         self.speed = speed
         self.cfg = json.loads((self.run_dir / "config.json").read_text())
@@ -152,7 +155,15 @@ class WatchSession(Session):
         path = pick_model(self.run_dir, self.model_name)
         self.info = {"status": "loading the AI...", "model": path.stem}
         model = PPO.load(path, device="cpu")
+        loaded = path.stat().st_mtime
         while self.running:
+            if self.smart:  # training saves a fresh brain every few minutes: pick it up between attempts
+                try:
+                    newest = pick_model(self.run_dir, "latest")
+                    if newest.stat().st_mtime > loaded + 1:
+                        model, path, loaded = PPO.load(newest, device="cpu"), newest, newest.stat().st_mtime
+                except Exception:
+                    pass  # keep playing with the brain it has
             self.attempt += 1
             player = AgentPlayer(self.cfg, model)
             try:
@@ -163,7 +174,7 @@ class WatchSession(Session):
                     t0 = time.time()
                     frames, info, vision, done = player.step(self.deterministic)
                     info["label"] = f"{info['level']} · attempt {self.attempt}" if info.get("level") else f"attempt {self.attempt}"
-                    self.info = {**info, "attempt": self.attempt, "model": path.stem,
+                    self.info = {**info, "attempt": self.attempt, "model": "smartest" if self.smart else path.stem,
                                  "decisions": player.decisions}
                     if self.recording is not None:
                         for f in frames:

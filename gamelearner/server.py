@@ -899,7 +899,7 @@ class Rotation:
                 self.index = (self.index + 1) % len(self.runs)
                 name = self.runs[self.index]
                 try:
-                    sessions.replace(WatchSession(run_path(name), "best"))
+                    sessions.replace(WatchSession(run_path(name), "smartest"))
                     self.error = None
                 except Exception as e:  # skip a broken run instead of stopping the show
                     self.error = f"Couldn't start {name}: {e}"

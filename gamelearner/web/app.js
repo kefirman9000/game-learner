@@ -715,15 +715,16 @@ pages.watch = async (runName) => {
   if (!runs.length) { main.innerHTML = `<div class="page"><h1>Watch the AI</h1><div class="callout" style="margin-top:16px">Train a game first.</div></div>`; return; }
   runName = runName || (runs.find(r => r.clips) || runs[0]).name;
   const models = await api.get(`/api/runs/${runName}/models`).catch(() => []);
-  const mLabel = (m) => m.startsWith('step_') ? `After ${human(+m.slice(5))} steps` : ({ best: 'Best so far', final: 'Final', latest: 'Latest' }[m] || m);
-  const ordered = ['best', 'latest', 'final'].filter(m => models.includes(m)).concat(models.filter(m => m.startsWith('step_')).reverse());
+  const mLabel = (m) => m.startsWith('step_') ? `After ${human(+m.slice(5))} steps` : ({ smartest: 'Smartest: everything learned so far', best: 'Best milestone score', final: 'Final', latest: 'Latest (plays like in training)' }[m] || m);
+  const ordered = (models.includes('latest') ? ['smartest'] : []).concat(['best', 'latest', 'final'].filter(m => models.includes(m)))
+    .concat(models.filter(m => m.startsWith('step_')).reverse());
   main.innerHTML = `<div class="page">
     <div class="page-head"><div class="grow"><h1>Watch the AI play</h1><p>Load any saved version of its brain and watch it live. Hit record to keep a clip.</p></div>${runPicker(runs, runName, 'watch')}</div>
     ${ordered.length ? '' : '<div class="callout warn" style="margin-bottom:14px">No saved brain yet. One is saved at the first milestone.</div>'}
     <div class="card" style="margin-bottom:16px"><div class="row wrap">
       <label class="field">Which brain <select id="wModel">${ordered.map(m => `<option value="${m}">${mLabel(m)}</option>`).join('')}</select></label>
       <label class="field">Speed ${seg('speed', [[0.5, '½×'], [1, '1×'], [2, '2×'], [4, '4×']], 1)}</label>
-      <label class="check" style="margin-top:16px"><input type="checkbox" id="wDet"><div><b>Always pick its top choice</b><span>Off = plays like it does in training</span></div></label>
+      <label class="check" style="margin-top:16px" id="wDetRow"><input type="checkbox" id="wDet"><div><b>Always pick its top choice</b><span>Off = plays like it does in training</span></div></label>
       <span class="spacer"></span>
       <button class="btn primary big" id="wStart" ${ordered.length ? '' : 'disabled'}>▶ Start</button>
       <button class="btn big hidden" id="wStop">■ Stop</button></div></div>
@@ -763,6 +764,8 @@ pages.watch = async (runName) => {
     } catch (e) { fail(e); }
   };
   $('#wStop').onclick = stop;
+  const detRow = () => $('#wDetRow').classList.toggle('hidden', $('#wModel').value === 'smartest');
+  $('#wModel') && ($('#wModel').onchange = detRow); $('#wModel') && detRow();
   $('[data-seg="speed"]').addEventListener('change', () => live && api.post('/api/session/control', { speed: +segVal(main, 'speed') }));
   $('#wRec').onclick = async () => {
     const s = await api.get('/api/session');
@@ -1014,7 +1017,7 @@ pages.live = async () => {
   });
   $('#lvShow').onclick = async () => {
     if (!$('#lvRun').value) return;
-    try { await api.post('/api/session/watch', { run: $('#lvRun').value, model: 'best' }); mode = 'watch'; ended = false; s = await api.get('/api/stream'); render(); await sync(); }
+    try { await api.post('/api/session/watch', { run: $('#lvRun').value, model: 'smartest' }); mode = 'watch'; ended = false; s = await api.get('/api/stream'); render(); await sync(); }
     catch (e) { fail(e); }
   };
   $('#rotStart').onclick = async () => {

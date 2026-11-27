@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import gc
 import json
+import random
 import os
 import time
 import traceback
@@ -159,7 +160,9 @@ class AgentPlayer:
         """One decision. Returns (frames, info, done)."""
         probs = self.probs() if want_probs else None
         vision = self.vision()
-        action, _ = self.model.predict(self.obs, deterministic=deterministic)
+        if deterministic == "mostly":  # smartest: its top choice, with a rare other move so it can't get stuck
+            deterministic = random.random() > 0.05
+        action, _ = self.model.predict(self.obs, deterministic=bool(deterministic))
         self.tap.frames = []
         self.obs, _, dones, infos = self.venv.step(action)
         self.last_audio = self.tap.take_audio()
