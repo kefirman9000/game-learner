@@ -499,8 +499,9 @@ pages.dashboard = async (runName) => {
     const A = [];
     if (isActive(s.state)) A.push(`<button class="btn danger" id="aStop" ${s.state === 'stopping' ? 'disabled' : ''}>■ Stop &amp; save</button>`);
     else A.push(`<button class="btn primary" id="aResume">▶ Continue training</button>`);
-    A.push(`<button class="btn" onclick="go('watch/${s.name}')">Watch</button><button class="btn" onclick="go('recordings/${s.name}')">Recordings</button>`);
+    A.push(`<button class="btn" onclick="go('watch/${s.name}')">Watch</button><button class="btn" onclick="go('recordings/${s.name}')">Recordings</button><button class="btn" id="aReport">Progress report</button>`);
     $('#dActions').innerHTML = A.join('');
+    $('#aReport') && ($('#aReport').onclick = () => runExport(runName, { type: 'report' }));
     $('#aStop') && ($('#aStop').onclick = async () => { await api.post(`/api/runs/${runName}/stop`); toast('Stopping after the current step. It will save, record a final clip and build the highlight reel.'); loadSummary(); });
     $('#aResume') && ($('#aResume').onclick = () => resumeDialog(runName, loadSummary));
     const wg = s.whole_game;
@@ -584,7 +585,8 @@ pages.recordings = async (runName) => {
         <div class="row" style="margin-top:12px"><button class="btn primary" data-x="reel">Make highlight reel…</button>
           ${run.has_reel ? `<a class="btn" href="/api/runs/${runName}/file/highlights.mp4?download=1">Download</a>` : ''}</div></div>
       <div class="card"><h2>Export</h2><div class="stack">
-        ${[['reel', 'Highlight reel', 'Milestones stitched together with title cards'],
+        ${[['report', 'Progress report', 'How it is doing, what stands out, charts and logs. Share it to get help'],
+           ['reel', 'Highlight reel', 'Milestones stitched together with title cards'],
            ['timelapse', 'Training timelapse', 'The whole learning process, sped up'],
            ['chart', 'Charts', 'Score and training graphs as images'],
            ['data', 'Data (CSV)', 'Every attempt and training stat, for Excel or Sheets'],
@@ -695,6 +697,8 @@ function exportDialog(kind, runName, run, models) {
       <label class="field">Format ${seg('format', [['png', 'PNG'], ['svg', 'SVG'], ['pdf', 'PDF']], 'png')}</label>
       <label class="field">Background ${seg('bg', [['light', 'Light'], ['dark', 'Dark']], document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light')}</label></div>`,
       (m) => ({ type: 'chart', chart: $('#xChart', m).value, format: segVal(m, 'format'), dark: segVal(m, 'bg') === 'dark' })],
+    report: ['Progress report', `<p>A <b>report.html</b> you can open in any browser: whether it's improving, how attempts end, what stands out (with suggestions), charts and the journal. Plus <b>summary.json</b> and the raw logs, all zipped. Send the zip to someone (or Claude) to get help with a run.</p>`,
+      () => ({ type: 'report' })],
     data: ['Data (CSV)', `<p>Exports <b>attempts.csv</b> (every attempt: score, length, screens), <b>training_stats.csv</b>, the journal and settings, zipped.</p>`,
       () => ({ type: 'data' })],
     model: ['AI brain', `<label class="field">Which version <select id="xModel">${models.map(m =>

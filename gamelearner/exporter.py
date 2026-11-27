@@ -334,3 +334,199 @@ def list_exports(run: Path) -> list[dict]:
         return []
     return [{"name": p.name, "size": p.stat().st_size, "time": p.stat().st_mtime}
             for p in sorted(d.iterdir(), key=lambda p: -p.stat().st_mtime) if p.is_file()]
+
+
+# ------------------------------------------------------------------ progress report
+
+def _outcomes(run: Path) -> list[dict]:
+    rows = []
+    for p in sorted((Path(run) / "logs").glob("outcomes_env*.csv")):
+        with open(p, newline="") as f:
+            for r in csv.DictReader(f):
+                try:
+                    r["steps"] = float(r["steps"])
+                    r["score"] = float(r["score"])
+                    r["length"] = float(r["length"])
+                    r["from_checkpoint"] = r.get("from_checkpoint") == "1"
+                    rows.append(r)
+                except (KeyError, ValueError):
+                    pass
+    rows.sort(key=lambda r: float(r.get("time") or 0))
+    return rows
+
+
+def progress_summary(run: Path) -> dict:
+    """Numbers that say how a run is going, plus plain-language findings."""
+    run = Path(run)
+    cfg = json.loads((run / "config.json").read_text())
+    try:
+        status = json.loads((run / "status.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        status = {}
+    n_envs = cfg.get("n_envs", 1) or 1
+    eps = media.read_episodes(str(run))
+    stats = read_stats(run)
+    outs = _outcomes(run)
+    s: dict = {"run": run.name, "game": cfg.get("game"), "label": cfg.get("label"),
+               "settings": {k: cfg.get(k) for k in ("reward", "state", "n_envs", "max_steps", "brain", "vision",
+                                                     "learn_from_demos", "practice_hard_parts", "race_ghost")},
+               "whole_game": bool(cfg.get("campaign")), "steps": status.get("steps") or cfg.get("trained_steps", 0),
+               "target": status.get("target") or cfg.get("target_steps"), "attempts": len(eps),
+               "steps_per_sec": status.get("steps_per_sec"), "elapsed_sec": status.get("elapsed_sec"),
+               "state": status.get("state"), "demo_study": cfg.get("demo_study")}
+    findings: list[tuple[str, str]] = []   # (level, text): good / note / problem
+    if len(eps) >= 20:
+        k = max(1, len(eps) // 5)
+        first, last = eps[:k], eps[-k:]
+        avg = lambda rows, key: sum(r[key] for r in rows) / len(rows)
+        s["score_first"], s["score_recent"] = avg(first, "game_score"), avg(last, "game_score")
+        s["length_first"], s["length_recent"] = avg(first, "length"), avg(last, "length")
+        s["score_best"] = max(r["game_score"] for r in eps)
+        fifths = []
+        for i in range(5):
+            seg = eps[i * k:(i + 1) * k] if i < 4 else eps[4 * k:]
+            if seg:
+                fifths.append({"steps": seg[-1]["steps"] * n_envs, "score": avg(seg, "game_score"),
+                               "length": avg(seg, "length")})
+        s["by_fifth"] = fifths
+    # outcomes (only logged by newer versions)
+    real = [o for o in outs if not o["from_checkpoint"]]
+    if len(real) >= 20:
+        k = max(1, len(real) // 5)
+        def shares(rows):
+            n = len(rows)
+            return {o: sum(1 for r in rows if r["outcome"] == o) / n for o in ("goal", "ended", "cut_short")}
+        s["outcomes_first"], s["outcomes_recent"] = shares(real[:k]), shares(real[-k:])
+        s["recent_median_length"] = sorted(r["length"] for r in real[-k:])[len(real[-k:]) // 2]
+    s["checkpoint_share"] = (sum(1 for o in outs if o["from_checkpoint"]) / len(outs)) if outs else None
+    if len(real) >= 20:  # judge improvement on real-start attempts only (practice starts skew the score)
+        k = max(1, len(real) // 5)
+        s["score_first"] = sum(r["score"] for r in real[:k]) / k
+        s["score_recent"] = sum(r["score"] for r in real[-k:]) / len(real[-k:])
+        s["length_first"] = sum(r["length"] for r in real[:k]) / k
+        s["length_recent"] = sum(r["length"] for r in real[-k:]) / len(real[-k:])
+        s["trend_from"] = "attempts from the real start"
+    if stats:
+        last = stats[-1]
+        s["entropy"] = -last.get("entropy_loss", float("nan"))
+        s["explained_variance"] = last.get("explained_variance")
+        s["first_entropy"] = -stats[0].get("entropy_loss", float("nan"))
+    if cfg.get("campaign"):
+        from .campaign import summary as wg
+        s["levels"] = wg(run, cfg)
+
+    # ---- findings
+    steps = s["steps"] or 0
+    if steps < 1_000_000:
+        findings.append(("note", f"Only {media.human_steps(int(steps))} steps so far. Most games need 1-5 million before "
+                                 "the AI looks clearly better than random; judge progress after that."))
+    if "score_first" in s:
+        d = s["score_recent"] - s["score_first"]
+        if d > max(1.0, abs(s["score_first"]) * 0.1):
+            findings.append(("good", f"Average score went from {s['score_first']:.1f} to {s['score_recent']:.1f}: it is improving."))
+        elif steps >= 2_000_000:
+            findings.append(("problem", f"Average score is flat ({s['score_first']:.1f} -> {s['score_recent']:.1f}) after "
+                                        f"{media.human_steps(int(steps))} steps. Try a starting point closer to the part it's "
+                                        "stuck on, record yourself playing it (Copy my play first), or a whole-game run."))
+    if "outcomes_recent" in s:
+        o, o0 = s["outcomes_recent"], s["outcomes_first"]
+        findings.append(("note", f"From the real start, recent attempts: {o['goal']:.0%} reached the goal, "
+                                 f"{o['ended']:.0%} died or lost, {o['cut_short']:.0%} were cut short "
+                                 f"(no progress or out of time)."))
+        if o["ended"] >= 0.5 and s.get("recent_median_length", 999) < 40:
+            findings.append(("problem", f"Most attempts from the start die within about {s['recent_median_length'] * 4 / 60:.0f} "
+                                        "seconds: something early keeps killing it. It needs many tries to learn a "
+                                        "reaction; recording yourself getting past it (Copy my play first) speeds this up a lot."))
+        if o["cut_short"] >= 0.4:
+            findings.append(("problem", "Many attempts are cut off for making no progress: it's getting stuck somewhere "
+                                        "(a wall, a jump it can't make, a menu). Watch it to see where."))
+        if o["goal"] > o0["goal"] + 0.05:
+            findings.append(("good", f"It reaches the goal more often than at first ({o0['goal']:.0%} -> {o['goal']:.0%})."))
+    if s.get("entropy") is not None and s.get("first_entropy"):
+        if s["entropy"] < 0.25 * s["first_entropy"] and steps < 2_000_000:
+            findings.append(("problem", "It stopped experimenting very early (low exploration). It may have settled on a "
+                                        "habit that isn't good enough; a new run with more game copies can help."))
+    ev = s.get("explained_variance")
+    if ev is not None and ev == ev and ev < 0 and steps > 500_000:
+        findings.append(("problem", "Its sense of how well it's doing is still poor (prediction quality below 0). Usually "
+                                    "fixes itself with time; if it stays there, the goal may be too noisy."))
+    if (s.get("steps_per_sec") or 0) and s["steps_per_sec"] < 150:
+        findings.append(("note", f"Training is slow ({s['steps_per_sec']:.0f} steps/s). More game copies (up to your CPU "
+                                 "cores) or the Standard brain/eyes speed it up."))
+    if (cfg.get("n_envs") or 0) < 8:
+        findings.append(("note", f"Only {cfg.get('n_envs')} game copies at once. If the PC has more CPU cores, using more "
+                                 "gives the AI more practice per hour."))
+    s["findings"] = [{"kind": k, "text": t} for k, t in findings]
+    return s
+
+
+def _chart_png(run: Path, which: str) -> str | None:
+    import base64
+    try:
+        path = export_chart(run, which, "png")
+    except Exception:
+        return None
+    data = base64.b64encode(Path(path).read_bytes()).decode()
+    Path(path).unlink(missing_ok=True)
+    return data
+
+
+def export_report(run: Path) -> str:
+    """A progress report: report.html to read, plus summary.json and the raw logs, zipped."""
+    import html
+    run = Path(run)
+    s = progress_summary(run)
+    esc = lambda v: html.escape(str(v))
+    pct = lambda v: f"{v:.0%}" if isinstance(v, (int, float)) else "–"
+    rows = []
+    for k, v in [("Game", s["game"]), ("Run", s["run"]), ("Steps trained", media.human_steps(int(s["steps"] or 0))),
+                 ("Attempts", f"{s['attempts']:,}"), ("Speed", f"{s['steps_per_sec']:.0f} steps/s" if s.get("steps_per_sec") else "–"),
+                 ("Average score, first fifth → recent", f"{s['score_first']:.1f} → {s['score_recent']:.1f}" if "score_first" in s else "–"),
+                 ("Best score", f"{s['score_best']:.1f}" if "score_best" in s else "–"),
+                 ("Attempt length, first fifth → recent", f"{s['length_first'] * 4 / 60:.1f} s → {s['length_recent'] * 4 / 60:.1f} s" if "length_first" in s else "–"),
+                 ("Attempts started from a practice checkpoint", pct(s.get("checkpoint_share")))]:
+        rows.append(f"<tr><th>{esc(k)}</th><td>{esc(v)}</td></tr>")
+    sets = "".join(f"<tr><th>{esc(k)}</th><td>{esc(v)}</td></tr>" for k, v in s["settings"].items())
+    colors = {"good": "#1f8a3b", "problem": "#c0392b", "note": "#555"}
+    finds = "".join(f'<li style="color:{colors[f["kind"]]}"><b>{"✔" if f["kind"] == "good" else "⚠" if f["kind"] == "problem" else "•"}</b> {esc(f["text"])}</li>'
+                    for f in s["findings"]) or "<li>Not enough data yet.</li>"
+    charts = ""
+    for which, title in [("score", "Score per attempt"), ("length", "How long attempts last"),
+                         ("entropy", "Exploration (falls as it gets decisive)"), ("explained_variance", "Prediction quality")]:
+        img = _chart_png(run, which)
+        if img:
+            charts += f'<h3>{esc(title)}</h3><img src="data:image/png;base64,{img}" style="max-width:100%">'
+    levels = ""
+    if s.get("levels"):
+        lv = s["levels"]
+        cells = "".join(f"<tr><td>{esc(l)}</td><td>{'open' if i < lv['unlocked'] else 'locked'}</td>"
+                        f"<td>{lv['tallies'].get(l, {}).get('tries', 0)}</td><td>{lv['tallies'].get(l, {}).get('clears', 0)}</td></tr>"
+                        for i, l in enumerate(lv["levels"]))
+        levels = f"<h2>Whole game</h2><table><tr><th>Level</th><th></th><th>Tries</th><th>Clears</th></tr>{cells}</table>"
+    journal = (run / "journal.md").read_text() if (run / "journal.md").exists() else ""
+    page = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Progress report: {esc(s['run'])}</title>
+<style>body{{font:14px/1.5 system-ui,Segoe UI,sans-serif;max-width:900px;margin:30px auto;padding:0 16px;color:#222}}
+table{{border-collapse:collapse;margin:8px 0 18px}}th,td{{text-align:left;padding:4px 12px 4px 0;border-bottom:1px solid #eee}}
+th{{color:#666;font-weight:500}}h1{{margin-bottom:0}}li{{margin:6px 0}}pre{{background:#f6f6f6;padding:10px;white-space:pre-wrap}}</style></head><body>
+<h1>{esc(s.get('label') or s['game'])}</h1><p style="color:#777">Game Learner progress report · {esc(time.strftime('%Y-%m-%d %H:%M'))}</p>
+<h2>What stands out</h2><ul>{finds}</ul>
+<h2>Numbers</h2><table>{''.join(rows)}</table>{levels}
+<h2>Charts</h2>{charts or '<p>Not enough data for charts yet.</p>'}
+<h2>Settings</h2><table>{sets}</table>
+<h2>Journal</h2><pre>{esc(journal[-4000:])}</pre></body></html>"""
+    out = _exports(run) / f"progress_report_{_stamp()}.zip"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("report.html", page)
+        z.writestr("summary.json", json.dumps(s, indent=2, default=str))
+        eps = media.read_episodes(str(run))
+        if eps:
+            fields = ["steps", "env", "episode", "game_score", "explore_reward", "unique_screens", "length", "time"]
+            z.writestr("attempts.csv", "\n".join([",".join(fields)] + [",".join(f"{r.get(k, ''):g}" for k in fields) for r in eps]) + "\n")
+        for p in (run / "logs").glob("outcomes_env*.csv"):
+            z.write(p, f"outcomes/{p.name}")
+        for p in [run / "logs" / "train_stats.csv", run / "journal.md", run / "config.json"]:
+            if p.exists():
+                z.write(p, {"train_stats.csv": "training_stats.csv", "config.json": "settings.json"}.get(p.name, p.name))
+        for p in (run / "levels").glob("env*.json") if (run / "levels").exists() else []:
+            z.write(p, f"levels/{p.name}")
+    return str(out)

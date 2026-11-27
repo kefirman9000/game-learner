@@ -280,7 +280,8 @@ class MarioWorldProgress(gym.Wrapper):
         elif self._mem(0x7E1493) and not self.done_flag:   # goal reached (end-of-level timer runs)
             self.done_flag = True
             seconds_left = self._mem(0x7E0F31) * 100 + self._mem(0x7E0F32) * 10 + self._mem(0x7E0F33)
-            r += 50.0 + 0.5 * seconds_left
+            # the speed bonus only counts from the real start (a practice checkpoint near the goal isn't fast)
+            r += 50.0 + (0.0 if getattr(self.env.unwrapped, "_gl_from_checkpoint", False) else 0.5 * seconds_left)
             term = True
             info = dict(info, goal=True)
         elif self.since_best >= self.PATIENCE:

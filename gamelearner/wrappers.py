@@ -183,6 +183,17 @@ class EpisodeLog(gym.Wrapper):
                     csv.writer(f).writerow([
                         f"{time.time():.0f}", self.rank, self.episode, self.total_steps,
                         f"{self.score:.2f}", f"{self.bonus:.2f}", self.new, self.length])
+                # how the attempt ended, for the progress report
+                outcome = "goal" if info.get("goal") else ("ended" if term else "cut_short")
+                opath = os.path.join(os.path.dirname(self.path), f"outcomes_env{self.rank}.csv")
+                new_file = not os.path.exists(opath)
+                with open(opath, "a", newline="") as f:
+                    w = csv.writer(f)
+                    if new_file:
+                        w.writerow(["time", "steps", "level", "from_checkpoint", "outcome", "score", "length", "progress"])
+                    w.writerow([f"{time.time():.0f}", self.total_steps, info.get("level", ""),
+                                int(bool(info.get("from_checkpoint"))), outcome, f"{self.score:.2f}",
+                                self.length, info.get("progress", "")])
         return obs, rew, term, trunc, info
 
 

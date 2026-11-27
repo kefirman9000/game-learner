@@ -615,6 +615,8 @@ def api_export(name):
                    bool(b.get("dark")))
     elif t == "data":
         job = _job(t, exporter.export_data, run)
+    elif t == "report":
+        job = _job(t, exporter.export_report, run)
     elif t == "model":
         job = _job(t, exporter.export_model, run, b.get("model", "best"))
     elif t == "run":
