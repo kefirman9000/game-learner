@@ -14,6 +14,7 @@ server.log
 *.nes
 *.md
 !README.md
+!.github/release-notes.md
 *.gen
 *.smd
 *.sms
