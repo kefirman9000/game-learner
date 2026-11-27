@@ -11,6 +11,18 @@ import time
 import cv2
 import numpy as np
 
+
+def replace_file(src, dst, tries: int = 40):
+    """os.replace that copes with Windows, where it fails while another process has dst open."""
+    for i in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if os.name != "nt" or i == tries - 1:
+                raise
+            time.sleep(0.025)
+
 BAR_H = 34
 BLUE = "#257de0"
 BLUE_LIGHT = "#84b9f3"
@@ -127,7 +139,7 @@ def mux_audio(video_path: str, audio: np.ndarray | None, rate: float, tempo: flo
         cmd += ["-shortest", tmp_out]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode == 0:
-            os.replace(tmp_out, video_path)
+            replace_file(tmp_out, video_path)
     finally:
         os.unlink(raw)
         if os.path.exists(tmp_out):

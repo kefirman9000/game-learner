@@ -106,6 +106,11 @@ def apply(log=print) -> dict:
                     shutil.copytree(src, dst)
                 else:
                     shutil.copy2(src, dst)
+        # files the release zip adds that aren't in the repo (Windows: uv and the engine build)
+        for kept in [backup / "windows" / "uv.exe", *(backup / "windows" / "engine").glob("*.whl")]:
+            if kept.exists():
+                (APP / kept.relative_to(backup)).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(kept, APP / kept.relative_to(backup))
         try:
             new_reqs = (APP / "requirements.txt").read_text()
             if new_reqs != old_reqs:
@@ -145,12 +150,15 @@ def apply(log=print) -> dict:
 def _refresh_windows_launcher(log):
     """Keep the Desktop shortcut's scripts current too (they live on the Windows side)."""
     try:
-        from .server import windows_home
-        home = windows_home()
-        if not home:
-            return
-        dest = home / "AppData" / "Local" / "GameLearner"
-        if dest.exists():
+        if os.name == "nt":  # native install: the scripts sit one folder above the app
+            dest = APP.parent
+        else:
+            from .server import windows_home
+            home = windows_home()
+            if not home:
+                return
+            dest = home / "AppData" / "Local" / "GameLearner"
+        if dest.exists() and (dest / "launch.ps1").exists():
             for f in ("launch.ps1", "stop.ps1", "uninstall.ps1", "icon.ico"):
                 if (APP / "windows" / f).exists():
                     shutil.copy2(APP / "windows" / f, dest / f)
@@ -164,6 +172,13 @@ def restart_server(delay=1.0):
         time.sleep(delay)
         os.chdir(str(APP))
         args = sys.argv[1:] if len(sys.argv) > 1 and sys.argv[1] == "gui" else ["gui", "--no-browser"]
+        if os.name == "nt":
+            # no real exec on Windows: start the new server (it waits for the port), then leave
+            log = open(APP / "server.log", "a")
+            subprocess.Popen([sys.executable, str(APP / "learner.py"), *args], cwd=str(APP),
+                             stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+            os._exit(0)
         # Flask marks its listening socket inheritable; close everything but stdio so the
         # new process can bind the port again.
         os.closerange(3, 65536)

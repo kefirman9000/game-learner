@@ -250,11 +250,11 @@ class TrainingCamera(gym.Wrapper):
 def _atomic_jpeg(path, frame):
     tmp = path + ".tmp.jpg"
     cv2.imwrite(tmp, cv2.cvtColor(frame, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
-    os.replace(tmp, path)
+    media.replace_file(tmp, path)
 
 
 def _atomic_json(path, data):
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(data, f)
-    os.replace(tmp, path)
+    media.replace_file(tmp, path)

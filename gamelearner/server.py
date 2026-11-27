@@ -117,9 +117,24 @@ def pid_alive(pid) -> bool:
     if not pid:
         return False
     try:
-        os.kill(int(pid), 0)
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if os.name == "nt":
+        # os.kill(pid, 0) on Windows sends Ctrl+C (CTRL_C_EVENT is 0), so ask the OS instead
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+        k32.CloseHandle(h)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
         return True
-    except (OSError, ValueError):
+    except OSError:
         return False
 
 
@@ -483,8 +498,11 @@ def api_kill(name):
     pid = st.get("pid")
     if pid_alive(pid):
         try:
-            os.killpg(int(pid), signal.SIGTERM) if os.name != "nt" else os.kill(int(pid), signal.SIGTERM)
-        except OSError:
+            if os.name == "nt":  # the training process and its game-copy processes
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(pid))], capture_output=True, timeout=20)
+            else:
+                os.killpg(int(pid), signal.SIGTERM)
+        except (OSError, subprocess.SubprocessError):
             pass
     (run / "status.json").write_text(json.dumps({**st, "state": "stopped", "updated": time.time()}))
     return jsonify(ok=True)

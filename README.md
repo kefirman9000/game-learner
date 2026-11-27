@@ -11,20 +11,24 @@ watch it improve on a live dashboard, and every step of the way gets recorded.
 
 ## Install (Windows 10 / 11)
 
-1. Unzip this folder somewhere permanent (e.g. `Documents\game-learner`).
+1. Download **GameLearner-Windows-*.zip** from the
+   [latest release](https://github.com/kefirman9000/game-learner/releases/latest)
+   and unzip it anywhere.
 2. Double-click **`Install Game Learner.bat`**.
-   - Windows asks for permission once: click **Yes**.
    - If you see "Windows protected your PC", click **More info → Run anyway**.
-3. Wait. The first install takes 10–30 minutes and downloads about 1 GB
-   (about 3.5 GB if you have an NVIDIA graphics card).
-   - If Windows' Linux support (WSL2) wasn't on yet, setup turns it on and asks
-     to **restart once**. Setup continues by itself after you sign back in.
+   - No administrator rights, restarts or BIOS changes are needed.
+3. Wait. The first install takes 5–15 minutes and downloads about 500 MB
+   (about 3 GB if you have an NVIDIA graphics card, for GPU training).
 4. Open **Game Learner** from your Desktop or Start menu.
 
-**Why the Linux part?** The emulator engine (stable-retro) only runs on Linux.
-The installer creates a small private Linux environment just for Game Learner,
-using WSL2, which is built into Windows. You never have to touch it, and it
-doesn't affect any other Linux you might have installed.
+Everything runs natively on Windows. Setup puts the app, its own private copy
+of Python and your games and runs in `%LOCALAPPDATA%\GameLearner`, and doesn't
+touch any other Python you may have installed. You can delete the unzipped
+download afterwards.
+
+The emulator engine is [stable-retro](https://github.com/Farama-Foundation/stable-retro).
+It has no official Windows release, so Game Learner builds its own Windows
+version (GitHub builds and tests it on Windows for every release).
 
 **To update:** when a new version is on GitHub, an **Update available** button
 appears in the sidebar. Click it, then **Update now** in Settings. The app
@@ -36,9 +40,8 @@ fails to start, the previous one is restored automatically. (Running
 `Install Game Learner.bat` from a fresh download also works, and repairs the
 install.)
 
-**Requirements:** Windows 10 version 2004+ or Windows 11, a 64-bit PC with
-virtualization enabled in the BIOS (it usually is), 8 GB RAM or more, and about
-10 GB free space. An NVIDIA GPU makes training several times faster, but it's
+**Requirements:** 64-bit Windows 10 (version 1809 or newer) or Windows 11,
+8 GB RAM or more, and about 5 GB free space. An NVIDIA GPU makes training several times faster, but it's
 optional.
 
 ---
@@ -141,8 +144,6 @@ Prefer OBS? Add a **Browser Source** with `http://localhost:8765/broadcast`
 ## Troubleshooting
 - **"Engine didn't start":** Start menu → **Stop Game Learner engine**, then open
   it again. If it still fails, run `Install Game Learner.bat` again to repair.
-- **Setup says to enable virtualization:** restart into your BIOS/UEFI and turn
-  on *Intel VT-x* / *AMD-V* / *SVM Mode*.
 - **My ROM shows "Learns by exploring" but the game is supported:** it's a
   different revision (e.g. "Rev 1") from the one the engine has data for. It
   still works, just by exploring.
@@ -150,8 +151,9 @@ Prefer OBS? Add a **Browser Source** with `http://localhost:8765/broadcast`
   sure live streaming is enabled for your account (the first time can take
   24 hours). The **Stream log** on the Go live page shows the server's reply.
 - **Where are my files?** Exports go to `Videos\Game Learner`. Everything else
-  is inside the engine: open `\\wsl.localhost\GameLearner\opt\game-learner\runs`
-  in File Explorer.
+  is in `%LOCALAPPDATA%\GameLearner\app` (paste that into File Explorer's
+  address bar); training runs are in its `runs` folder. The engine's log is
+  `server.log` there.
 
 ## Uninstall
 Start menu → Game Learner → **Uninstall Game Learner**. This removes the app and
@@ -161,14 +163,16 @@ everything inside it. Your exported files in `Videos\Game Learner` are kept.
 
 <details><summary>For tinkerers: command line and how it works</summary>
 
-Inside the engine (`wsl -d GameLearner`, then `cd /opt/game-learner`), the app
-is a normal Python project:
+The app is a normal Python project in `%LOCALAPPDATA%\GameLearner\app`:
 
 ```
-.venv/bin/python learner.py list
-.venv/bin/python learner.py train "<game name>" --steps 10000000
-.venv/bin/python learner.py gui
+cd %LOCALAPPDATA%\GameLearner\app
+.venv\Scripts\python learner.py list
+.venv\Scripts\python learner.py train "<game name>" --steps 10000000
+.venv\Scripts\python learner.py gui
 ```
+
+On Linux or macOS, `pip install -r requirements.txt` and run `python learner.py gui`.
 
 - **Sees:** the screen shrunk to 84×84 grayscale, last 4 frames.
 - **Acts:** every 4 frames, choosing from about 25 button combos for the

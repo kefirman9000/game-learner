@@ -2,8 +2,6 @@
 # The release workflow reuses this (cached), so a release always ships a tested engine.
 name: Windows engine
 on:
-  push:
-    branches: [windows-native]
   workflow_dispatch:
   workflow_call:
 

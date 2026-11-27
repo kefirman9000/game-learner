@@ -63,7 +63,7 @@ def retro():
         except ImportError as exc:
             raise UserError(
                 "stable-retro is not installed. Run:  pip install -r requirements.txt\n"
-                "(On Windows this must be done inside WSL2 - see README.md.)"
+                "(On Windows, run Install Game Learner.bat again to repair it.)"
             ) from exc
     register_custom(r)
     return r

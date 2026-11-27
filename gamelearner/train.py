@@ -107,7 +107,7 @@ def write_status(run: Path, **kw):
     cur.update(kw, updated=time.time())
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(cur))
-    os.replace(tmp, path)
+    media.replace_file(tmp, path)
 
 
 # ------------------------------------------------------------------ the AI player

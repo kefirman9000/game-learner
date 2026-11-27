@@ -12,7 +12,10 @@ Quick start:
 
 import argparse
 import multiprocessing as mp
+import os
 import sys
+
+os.environ.setdefault("PYTHONUTF8", "1")  # game-copy processes read/write files as UTF-8 on Windows too
 
 
 def cmd_check(_):

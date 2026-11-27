@@ -52,6 +52,7 @@ cmake . -G "Unix Makefiles" \
   -DCMAKE_TOOLCHAIN_FILE="$HERE/mingw64.cmake" \
   -DCMAKE_BUILD_TYPE=Release \
   -Dcross_prefix=x86_64-w64-mingw32- \
+  -DCMAKE_CXX_FLAGS="-include cstdint" \
   -DBUILD_TESTS=OFF -DBUILD_UI=OFF -DBUILD_MANYLINUX=ON \
   -DBUILD_FBNEO="${BUILD_FBNEO:-OFF}" -DBUILD_N64="${BUILD_N64:-OFF}" \
   -DPYLIB_DIRECTORY="$SRC" \
