@@ -1,0 +1,967 @@
+/* Game Learner app. Plain JS, hash routing, no build step. */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (v) => v == null || !isFinite(v) ? '–' : GLChart.fmtNum(v);
+const main = $('#main');
+
+const api = {
+  async req(method, url, body, isForm) {
+    const opt = { method, headers: {} };
+    if (body !== undefined) {
+      if (isForm) opt.body = body; else { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
+    }
+    const r = await fetch(url, opt);
+    let data = null;
+    try { data = await r.json(); } catch { /* not json */ }
+    if (!r.ok) throw new Error((data && data.error) || `${r.status} ${r.statusText}`);
+    return data;
+  },
+  get: (u) => api.req('GET', u), post: (u, b = {}) => api.req('POST', u, b),
+  del: (u) => api.req('DELETE', u), form: (u, f) => api.req('POST', u, f, true),
+};
+
+/* ---------------------------------------------------------------- ui helpers */
+function toast(html, kind = '', ms = 4500) {
+  const t = document.createElement('div');
+  t.className = 'toast ' + kind; t.innerHTML = html;
+  $('#toasts').appendChild(t);
+  if (ms) setTimeout(() => t.remove(), ms);
+  return t;
+}
+const fail = (e) => toast(esc(e.message || e), 'bad', 7000);
+
+function modal({ title, body, actions = [], wide = false, onClose }) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal ${wide ? 'wide' : ''}"><div class="mh"><h2>${esc(title)}</h2>
+    <button class="btn ghost sm" data-x>✕</button></div><div class="mb"></div><div class="mf"></div></div>`;
+  const mb = $('.mb', bg); if (typeof body === 'string') mb.innerHTML = body; else mb.appendChild(body);
+  const close = () => { bg.remove(); onClose && onClose(); };
+  $('[data-x]', bg).onclick = close;
+  bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
+  const mf = $('.mf', bg);
+  if (!actions.length) mf.remove();
+  for (const a of actions) {
+    const b = document.createElement('button');
+    b.className = 'btn ' + (a.kind || ''); b.textContent = a.label;
+    b.onclick = async () => { if (a.run) { b.disabled = true; try { if (await a.run(bg) !== false) close(); } catch (e) { fail(e); } b.disabled = false; } else close(); };
+    mf.appendChild(b);
+  }
+  document.body.appendChild(bg);
+  return { el: bg, close };
+}
+
+function confirmBox(title, text, label = 'Delete') {
+  return new Promise(res => modal({ title, body: `<p>${text}</p>`, onClose: () => res(false),
+    actions: [{ label: 'Cancel' }, { label, kind: 'primary', run: () => { res(true); } }] }));
+}
+
+function seg(name, options, value) {
+  return `<div class="seg" data-seg="${name}">${options.map(([v, l]) =>
+    `<button type="button" data-v="${v}" class="${String(v) === String(value) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+}
+function segVal(root, name) { const b = $(`[data-seg="${name}"] .on`, root); return b ? b.dataset.v : null; }
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('.seg button'); if (!b) return;
+  $$('button', b.parentElement).forEach(x => x.classList.remove('on')); b.classList.add('on');
+  b.parentElement.dispatchEvent(new Event('change', { bubbles: true }));
+});
+
+const human = (n) => GLChart.fmtNum(n || 0);
+function duration(sec) {
+  if (sec == null || !isFinite(sec)) return '–';
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
+  return h ? `${h}h ${m}m` : m ? `${m}m` : `${sec}s`;
+}
+function prettyGame(g) {
+  if (!g) return '';
+  const base = g.replace(/-v\d+$/, '').replace(/-Custom$/, '');
+  return base.replace(/-[^-]+$/, '').replace(/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/g, ' ');
+}
+const SYS = { Snes: 'SNES', GbAdvance: 'GBA', GameBoy: 'Game Boy', GbColor: 'GB Color', Nes: 'NES', Genesis: 'Genesis',
+  Sms: 'Master System', GameGear: 'Game Gear', PCEngine: 'PC Engine', Atari2600: 'Atari 2600', N64: 'N64', NintendoDs: 'DS', '32x': '32X' };
+const sysOf = (g) => { const b = (g || '').replace(/-v\d+$/, '').replace(/-Custom$/, ''); const s = b.split('-').pop(); return SYS[s] || s; };
+function stateBadge(st) {
+  const m = { running: ['green', 'Training', true], starting: ['blue', 'Starting', true], recording: ['violet', 'Recording a milestone', true],
+    stopping: ['amber', 'Stopping', true], saving: ['amber', 'Saving', true], finished: ['', 'Finished'], stopped: ['', 'Stopped'],
+    crashed: ['red', 'Stopped unexpectedly'], error: ['red', 'Error'], new: ['', 'Not started'] }[st] || ['', st];
+  return `<span class="badge ${m[0]}">${m[2] ? '<i class="pulse"></i>' : ''}${m[1]}</span>`;
+}
+const runLabel = (r) => `${r.config?.label || prettyGame(r.game)} · ${new Date(r.created * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${new Date(r.created * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+const isActive = (st) => ['running', 'starting', 'recording', 'stopping', 'saving'].includes(st);
+
+/* ---------------------------------------------------------------- global state */
+const G = { system: null, runs: [], games: [], cleanup: [] };
+
+async function refreshRuns() {
+  try { G.runs = await api.get('/api/runs'); } catch { return; }
+  const active = G.runs.find(r => isActive(r.state));
+  const pill = $('#trainPill');
+  if (!active) { pill.classList.add('hidden'); return; }
+  const pct = active.target ? Math.min(100, active.steps / active.target * 100) : 0;
+  pill.classList.remove('hidden');
+  pill.innerHTML = `<div class="row">${stateBadge(active.state)}</div>
+    <div class="small" style="margin-top:6px;font-weight:600">${esc(prettyGame(active.game))}</div>
+    <div class="tiny mono">${human(active.steps)} / ${human(active.target)} steps${active.status?.steps_per_sec ? ` · ${Math.round(active.status.steps_per_sec)}/s` : ''}</div>
+    <div class="bar"><i style="width:${pct}%"></i></div>`;
+  pill.onclick = () => go(`dashboard/${active.name}`);
+}
+setInterval(refreshRuns, 4000);
+
+/* ---------------------------------------------------------------- game audio (Watch / Play) */
+class PcmPlayer {
+  /* Streams raw 48 kHz stereo PCM from the server into the speakers via Web Audio. */
+  constructor() { this.ctx = null; this.gain = null; this.abort = null; this.t = 0; this.muted = false; }
+  async start() {
+    this.stop();
+    this.ctx = this.ctx || new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+    if (this.ctx.state === 'suspended') await this.ctx.resume();
+    this.gain = this.gain || this.ctx.createGain(); this.gain.connect(this.ctx.destination);
+    this.gain.gain.value = this.muted ? 0 : 0.9;
+    this.abort = new AbortController(); this.t = 0;
+    let carry = new Uint8Array(0);
+    try {
+      const r = await fetch('/api/session/audio?' + Date.now(), { signal: this.abort.signal });
+      const reader = r.body.getReader();
+      while (true) {
+        const { value, done } = await reader.read(); if (done) break;
+        const buf = new Uint8Array(carry.length + value.length); buf.set(carry); buf.set(value, carry.length);
+        const usable = buf.length - (buf.length % 4); carry = buf.slice(usable);
+        if (!usable) continue;
+        const pcm = new Int16Array(buf.buffer, 0, usable / 2), n = pcm.length / 2;
+        const ab = this.ctx.createBuffer(2, n, 48000), L = ab.getChannelData(0), R = ab.getChannelData(1);
+        for (let i = 0; i < n; i++) { L[i] = pcm[2 * i] / 32768; R[i] = pcm[2 * i + 1] / 32768; }
+        const src = this.ctx.createBufferSource(); src.buffer = ab; src.connect(this.gain);
+        const now = this.ctx.currentTime;
+        if (this.t < now + 0.03 || this.t > now + 0.4) this.t = now + 0.08; // keep ~80ms of buffer, resync on drift
+        src.start(this.t); this.t += ab.duration;
+      }
+    } catch (e) { /* stopped */ }
+  }
+  setMuted(m) { this.muted = m; if (this.gain) this.gain.gain.value = m ? 0 : 0.9; }
+  stop() { if (this.abort) this.abort.abort(); this.abort = null; }
+}
+const sound = new PcmPlayer();
+function soundButton() {
+  return `<button class="btn" id="sndBtn" title="Game sound">${sound.muted ? '🔇 Sound off' : '🔊 Sound on'}</button>`;
+}
+function hookSoundButton() {
+  const b = $('#sndBtn'); if (!b) return;
+  b.onclick = () => { sound.setMuted(!sound.muted); b.textContent = sound.muted ? '🔇 Sound off' : '🔊 Sound on'; };
+}
+
+async function refreshLive() {
+  try { const st = await api.get('/api/stream'); $('#liveDot').classList.toggle('hidden', !st.live); G.stream = st; } catch { }
+}
+setInterval(refreshLive, 5000);
+
+/* ---------------------------------------------------------------- router */
+const pages = {};
+function go(path) { location.hash = '#/' + path; }
+async function route() {
+  G.cleanup.forEach(f => { try { f(); } catch { } }); G.cleanup = [];
+  $$('.modal-bg').forEach(m => m.remove());
+  $('#tip').classList.add('hidden');
+  const [name, ...rest] = (location.hash.replace(/^#\/?/, '') || 'library').split('/');
+  const [arg, query] = (rest.join('/') || '').split('?');
+  $$('.nav').forEach(n => n.classList.toggle('on', n.dataset.page === name));
+  main.innerHTML = '';
+  main.scrollTop = 0;
+  const fn = pages[name] || pages.library;
+  try { await fn(decodeURIComponent(arg || ''), new URLSearchParams(query || location.hash.split('?')[1] || '')); }
+  catch (e) { fail(e); }
+}
+window.addEventListener('hashchange', route);
+$$('.nav').forEach(n => n.addEventListener('click', () => go(n.dataset.page)));
+
+function every(ms, fn) { const id = setInterval(fn, ms); G.cleanup.push(() => clearInterval(id)); }
+function stream(img, url) { img.src = url; G.cleanup.push(() => { img.src = ''; img.removeAttribute('src'); }); }
+
+/* ================================================================ LIBRARY */
+const ROM_EXT = '.zip,.sfc,.smc,.gba,.gb,.gbc,.nes,.md,.gen,.smd,.sms,.gg,.pce,.a26,.32x,.n64,.z64,.v64,.nds';
+
+pages.library = async () => {
+  G.games = await api.get('/api/games');
+  const systems = [...new Set(G.games.map(g => sysOf(g.game)))].sort();
+  main.innerHTML = `<div class="page">
+    <div class="page-head"><div class="grow"><h1>Your games</h1>
+      <p>Add ROMs of games you own. Supported games learn from the real score; everything else learns by exploring.</p></div>
+      <button class="btn" id="importPath">Import a folder…</button>
+      <label class="btn primary"><input type="file" id="pick" multiple accept="${ROM_EXT}" hidden>＋ Add ROMs</label></div>
+    <div class="drop" id="drop"><b>Drop ROM files or .zip files here</b>
+      <span class="muted small">SNES, GBA, Game Boy, NES, Genesis, Master System, Game Gear, PC Engine, Atari 2600…</span></div>
+    ${G.games.length ? `<div class="row wrap" style="margin:22px 0 14px">
+      <div class="chips" id="chips"><button class="chip on" data-s="">All (${G.games.length})</button>
+      ${systems.map(s => `<button class="chip" data-s="${esc(s)}">${esc(s)}</button>`).join('')}</div>
+      <div class="spacer"></div><input type="text" id="search" placeholder="Search games" style="width:220px"></div>
+      <div class="games" id="grid"></div>` : `<div class="callout" style="margin-top:18px">No games yet. Drop some ROMs above to get started.</div>`}
+  </div>`;
+  const drawGrid = () => {
+    const sys = $('#chips .on')?.dataset.s || '', q = ($('#search')?.value || '').toLowerCase();
+    const list = G.games.filter(g => (!sys || sysOf(g.game) === sys) && (!q || g.title.toLowerCase().includes(q) || g.game.toLowerCase().includes(q)));
+    $('#grid').innerHTML = list.map(g => {
+      const states = g.builtin_states.length + g.user_states.length;
+      return `<div class="game">
+        <div class="art">${g.thumb ? `<img src="${g.thumb}" alt="">` : `<div class="placeholder"><big>🎮</big>${esc(sysOf(g.game))}</div>`}
+          <span class="sys badge">${esc(sysOf(g.game))}</span></div>
+        <div class="body">
+          <div class="title">${esc(g.title)}</div>
+          <div class="chips">${g.learns_from === 'score' ? '<span class="badge green">Learns from score</span>' : '<span class="badge amber">Learns by exploring</span>'}
+            <span class="badge">${states ? states + ' start point' + (states > 1 ? 's' : '') : 'Starts at power-on'}</span>
+            ${g.runs.length ? `<span class="badge blue">${g.runs.length} run${g.runs.length > 1 ? 's' : ''}</span>` : ''}</div>
+          <div class="actions">
+            <button class="btn primary sm" data-train="${esc(g.game)}">Train AI</button>
+            <button class="btn sm" data-play="${esc(g.game)}">Play</button>
+            ${g.custom ? `<button class="btn sm ghost danger" data-rm="${esc(g.game)}" title="Remove">Remove</button>` : ''}
+          </div></div></div>`;
+    }).join('') || '<div class="muted">No matches.</div>';
+  };
+  if (G.games.length) {
+    drawGrid();
+    $('#chips').onclick = (e) => { const c = e.target.closest('.chip'); if (!c) return; $$('#chips .chip').forEach(x => x.classList.remove('on')); c.classList.add('on'); drawGrid(); };
+    $('#search').oninput = drawGrid;
+    $('#grid').onclick = async (e) => {
+      const t = e.target.closest('button'); if (!t) return;
+      if (t.dataset.train) go(`train/${t.dataset.train}`);
+      if (t.dataset.play) go(`play/${t.dataset.play}`);
+      if (t.dataset.rm && await confirmBox('Remove game?', `Remove <b>${esc(prettyGame(t.dataset.rm))}</b> from the library? Training runs are kept.`, 'Remove')) {
+        await api.del(`/api/games/${t.dataset.rm}`).catch(fail); route();
+      }
+    };
+  }
+  const upload = async (files) => {
+    if (!files.length) return;
+    const fd = new FormData(); [...files].forEach(f => fd.append('files', f));
+    const t = toast(`Adding ${files.length} file${files.length > 1 ? 's' : ''}…`, '', 0);
+    try { showAdded(await api.form('/api/games/upload', fd)); } catch (e) { fail(e); }
+    t.remove(); route();
+  };
+  $('#pick').onchange = (e) => upload(e.target.files);
+  const drop = $('#drop');
+  ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', (e) => upload(e.dataTransfer.files));
+  $('#importPath').onclick = () => modal({
+    title: 'Import a folder', body: `<label class="field">Folder or file path
+      <input type="text" id="ipath" placeholder="C:\\Users\\you\\Downloads\\roms" style="width:100%"></label>
+      <p class="tiny">Every ROM and .zip inside (including subfolders) is added. Paste the path from File Explorer's address bar.</p>`,
+    actions: [{ label: 'Cancel' }, { label: 'Import', kind: 'primary', run: async (m) => {
+      showAdded(await api.post('/api/games/import_path', { path: $('#ipath', m).value })); route(); } }],
+  });
+};
+
+function showAdded(res) {
+  const n = res.added.length;
+  modal({ title: n ? `Added ${n} game${n > 1 ? 's' : ''}` : 'No games added', body:
+    `<ul class="exports">${res.log.map(l => `<li class="small">${esc(l.trim())}</li>`).join('')}</ul>
+     ${n ? '<p class="tiny">"Supported" games learn from the real in-game score. "Custom" games learn by exploring new screens.</p>' : ''}`,
+    actions: n ? [{ label: 'Close' }, { label: 'Train the first one', kind: 'primary', run: () => go(`train/${res.added[0]}`) }] : [{ label: 'Close' }] });
+}
+
+/* ================================================================ NEW TRAINING */
+const PRESETS = [
+  [1_000_000, 'Quick look', 'See it start to get the idea'],
+  [5_000_000, 'Standard', 'Clear improvement on most games'],
+  [20_000_000, 'Long', 'Gets genuinely good at simpler games'],
+  [50_000_000, 'Marathon', 'Leave it running for days'],
+];
+
+pages.train = async (gameArg) => {
+  const [gl, sys] = await Promise.all([api.get('/api/games'), api.get('/api/system')]);
+  G.system = sys;
+  if (!gl.length) { main.innerHTML = `<div class="page"><h1>New training</h1><div class="callout" style="margin-top:16px">Add a game first on the <a href="#/library">Games</a> page.</div></div>`; return; }
+  const sel = gl.find(g => g.game === gameArg) || gl[0];
+  const envs = sys.suggested_envs || 6;
+  main.innerHTML = `<div class="page" style="max-width:1000px">
+    <div class="page-head"><div class="grow"><h1>Teach the AI a game</h1><p>Pick a game, choose what it should aim for, and decide what to record.</p></div></div>
+    ${sys.training ? `<div class="callout warn" style="margin-bottom:14px">Another training run is in progress. Only one can run at a time; stop it on the Dashboard first.</div>` : ''}
+    <div class="card">
+      <div class="form-sec"><div class="lbl"><b><span class="step-num">1</span>Game</b><p>Which game to learn.</p></div>
+        <div class="stack"><select id="game">${gl.map(g => `<option value="${esc(g.game)}" ${g === sel ? 'selected' : ''}>${esc(g.title)} (${esc(sysOf(g.game))})</option>`).join('')}</select>
+        <div id="gameInfo" class="small muted"></div></div></div>
+      <div class="form-sec"><div class="lbl"><b><span class="step-num">2</span>Starting point</b><p>Where every attempt begins.</p></div>
+        <div class="stack"><select id="state"></select><div id="stateHint" class="small muted"></div></div></div>
+      <div class="form-sec"><div class="lbl"><b><span class="step-num">3</span>Goal</b><p>What counts as doing well.</p></div>
+        <div class="choice-grid" id="goal">
+          <div class="choice on" data-v="auto"><b>Automatic</b><span>Score if the game has one, otherwise exploring.</span></div>
+          <div class="choice" data-v="game"><b>High score</b><span>Get the in-game number as high as possible.</span></div>
+          <div class="choice" data-v="explore"><b>Explore</b><span>Reach screens and places it hasn't seen yet.</span></div>
+          <div class="choice" data-v="both"><b>Score + curiosity</b><span>Score, plus a small bonus for new places. Good when points are rare.</span></div>
+        </div></div>
+      <div class="form-sec"><div class="lbl"><b><span class="step-num">4</span>How long</b><p>You can stop early or continue later; nothing is lost.</p></div>
+        <div class="stack"><div class="choice-grid" id="len">${PRESETS.map(([v, n, d], i) =>
+          `<div class="choice ${i === 1 ? 'on' : ''}" data-v="${v}"><b>${n} · ${human(v)}</b><span>${d}</span></div>`).join('')}</div>
+          <div class="row wrap"><label class="field" style="flex:1">Game copies played at once: <b id="envsV">${envs}</b>
+            <input type="range" id="envs" min="1" max="${Math.max(16, sys.cpus)}" value="${envs}"></label>
+            <label class="field">Longest attempt
+              <select id="maxSteps"><option value="2250">2.5 min</option><option value="4500" selected>5 min</option><option value="9000">10 min</option><option value="18000">20 min</option></select></label></div>
+          <div id="eta" class="small muted"></div></div></div>
+      <div class="form-sec"><div class="lbl"><b><span class="step-num">5</span>Recording</b><p>What to capture while it learns. Everything can be re-exported later in other sizes and formats.</p></div>
+        <div class="stack">
+          <label class="check"><input type="checkbox" id="rMile" checked><div><b>Milestone videos</b><span>Every <select id="rEvery" style="height:26px">
+            <option value="100000">100K</option><option value="250000" selected>250K</option><option value="500000">500K</option><option value="1000000">1M</option></select>
+            steps, record one full attempt (up to <select id="rLen" style="height:26px"><option>30</option><option selected>60</option><option>120</option><option>300</option></select> seconds).</span></div></label>
+          <label class="check"><input type="checkbox" id="rBest" checked><div><b>Best-moment catches</b><span>Save game copy #1's new personal-best attempts as they happen.</span></div></label>
+          <label class="check"><input type="checkbox" id="rTl" checked><div><b>Training timelapse</b><span>Keep a frame every <select id="rTlEvery" style="height:26px"><option value="50">50</option><option value="100" selected>100</option><option value="250">250</option></select> decisions, for a sped-up video of the whole learning process.</span></div></label>
+          <label class="check"><input type="checkbox" id="rLive" checked><div><b>Live view</b><span>Show what it is doing right now on the Dashboard.</span></div></label>
+          <div><h3 style="margin-top:8px">Preview overlay</h3><div class="row wrap small">
+            <label class="check"><input type="checkbox" data-ov="score" checked><div>Score</div></label>
+            <label class="check"><input type="checkbox" data-ov="buttons" checked><div>Buttons pressed</div></label>
+            <label class="check"><input type="checkbox" data-ov="steps" checked><div>Training progress</div></label>
+            <label class="check"><input type="checkbox" data-ov="brain" checked><div>"AI is thinking" panel</div></label>
+            <label class="check"><input type="checkbox" data-ov="vision"><div>AI's-eye view</div></label></div></div>
+        </div></div>
+      <div class="form-sec"><div class="lbl"><b><span class="step-num">6</span>Name</b><p>Optional.</p></div>
+        <input type="text" id="label" placeholder="e.g. Mario – first try"></div>
+      <div class="row" style="padding-top:18px"><div class="spacer"></div><button class="btn primary big" id="go" ${sys.training ? 'disabled' : ''}>Start training</button></div>
+    </div></div>`;
+
+  const pick = (id) => $(`#${id}`).onclick = (e) => { const c = e.target.closest('.choice'); if (!c) return; $$(`#${id} .choice`).forEach(x => x.classList.remove('on')); c.classList.add('on'); updateEta(); };
+  pick('goal'); pick('len');
+  const updateGame = () => {
+    const g = gl.find(x => x.game === $('#game').value);
+    $('#gameInfo').innerHTML = g.learns_from === 'score'
+      ? '✔ This game is supported: the AI can see the in-game score.'
+      : 'This game has no score hooked up, so the AI will learn by exploring. Use "Play it yourself" to skip the title screens first.';
+    const opts = [['', g.builtin_states.length ? 'Game default' : 'Power-on (title screen)']]
+      .concat(g.user_states.map(s => [s, `${s} (yours)`])).concat(g.builtin_states.map(s => [s, s]));
+    $('#state').innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+    $('#stateHint').innerHTML = `<a href="#/play/${encodeURIComponent(g.game)}">Play it yourself</a> to save your own starting point (e.g. the first level).`;
+  };
+  const updateEta = () => {
+    const steps = +$('#len .on').dataset.v, n = +$('#envs').value;
+    $('#envsV').textContent = n;
+    const lo = n * (sys.gpu ? 120 : 45), hi = n * (sys.gpu ? 260 : 110);
+    $('#eta').textContent = `Rough time on this PC: ${duration(steps / hi)} – ${duration(steps / lo)}${sys.gpu ? ' (GPU: ' + sys.gpu + ')' : ' (no GPU found, CPU only)'}. Uses about ${n} CPU cores.`;
+  };
+  $('#game').onchange = updateGame; $('#envs').oninput = updateEta;
+  updateGame(); updateEta();
+  $('#go').onclick = async () => {
+    const ov = {}; $$('[data-ov]').forEach(c => ov[c.dataset.ov] = c.checked);
+    const body = {
+      game: $('#game').value, state: $('#state').value || null, reward: $('#goal .on').dataset.v,
+      steps: +$('#len .on').dataset.v, n_envs: +$('#envs').value, max_steps: +$('#maxSteps').value,
+      name: null,
+      rec: { milestones: $('#rMile').checked, every: +$('#rEvery').value, clip_seconds: +$('#rLen').value,
+        best_catches: $('#rBest').checked, timelapse: $('#rTl').checked, timelapse_every: +$('#rTlEvery').value,
+        live_view: $('#rLive').checked, overlay: ov },
+    };
+    $('#go').disabled = true;
+    try {
+      const run = await api.post('/api/train', body);
+      const label = $('#label').value.trim();
+      if (label) await api.post(`/api/runs/${run.name}/rename`, { label });
+      toast('Training started. The first results appear within a minute or two.');
+      refreshRuns(); go(`dashboard/${run.name}`);
+    } catch (e) { fail(e); $('#go').disabled = false; }
+  };
+};
+
+/* ================================================================ DASHBOARD */
+function runPicker(runs, current, page, filter = () => true) {
+  const list = runs.filter(filter);
+  return `<select id="runPick" style="min-width:280px">${list.map(r =>
+    `<option value="${esc(r.name)}" ${r.name === current ? 'selected' : ''}>${esc(runLabel(r))}${isActive(r.state) ? ' (training now)' : ''}${r.human ? ' (your recordings)' : ''}</option>`).join('')}</select>`;
+}
+function hookPicker(page) { const p = $('#runPick'); if (p) p.onchange = () => go(`${page}/${p.value}`); }
+
+function chartCard(id, title, legend, short = false, info = '') {
+  return `<div class="card chart-card"><div class="chart-head"><h2>${title}</h2>${info ? `<span class="tiny" title="${esc(info)}" style="cursor:help">ⓘ</span>` : ''}
+    <div class="legend">${legend || ''}</div><button class="btn ghost sm" data-chart-export="${id}" title="Save this chart as an image">⤓</button></div>
+    <canvas class="chart ${short ? 'short' : ''}" id="ch_${id}"></canvas></div>`;
+}
+
+pages.dashboard = async (runName) => {
+  await refreshRuns();
+  const runs = G.runs.filter(r => !r.human);
+  if (!runs.length) {
+    main.innerHTML = `<div class="page"><h1>Dashboard</h1><div class="callout" style="margin-top:16px">No training yet. <a href="#/train">Start one</a> and watch it learn here.</div></div>`; return;
+  }
+  const active = runs.find(r => isActive(r.state));
+  runName = runName || (active || runs[0]).name;
+  main.innerHTML = `<div class="page">
+    <div class="page-head"><div class="grow"><div class="row" id="dHead"></div><p id="dSub"></p></div>${runPicker(runs, runName, 'dashboard')}</div>
+    <div id="dAlert"></div>
+    <div class="card" style="padding:14px 18px;margin-bottom:16px"><div class="row"><div class="spacer" style="flex:1">
+      <div class="row small"><b id="pText"></b><span class="spacer"></span><span class="muted mono" id="pEta"></span></div>
+      <div class="bar" style="margin-top:8px;height:8px"><i id="pBar" style="width:0"></i></div></div>
+      <div class="row" id="dActions" style="margin-left:16px"></div></div></div>
+    <div class="tiles" id="tiles"></div>
+    <div class="grid" style="grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);margin-top:16px">
+      <div class="card"><div class="chart-head"><h2>Live: game copy #1</h2><div class="legend" id="liveHud"></div></div>
+        <div class="screen" id="liveBox"><div class="empty">Live view appears once training is running.</div></div></div>
+      <div class="card"><h2>Journal</h2><ul class="journal" id="journal"></ul></div>
+    </div>
+    <div class="section-title">Progress</div>
+    <div class="grid" id="mainCharts"></div>
+    <div class="section-title">Under the hood</div>
+    <div class="grid g2" id="hoodCharts">
+      ${chartCard('entropy', 'Exploration', '', true, 'Policy entropy. High = trying lots of different buttons; it falls as the AI becomes more decisive.')}
+      ${chartCard('ev', 'Prediction quality', '', true, 'Explained variance: how well the AI predicts its own future score. Closer to 1 is better.')}
+      ${chartCard('vloss', 'Value loss', '', true, 'How wrong its score predictions are. Spikes are normal when it discovers something new.')}
+      ${chartCard('speed', 'Training speed', '', true, 'Decisions per second across all game copies.')}
+    </div></div>`;
+  hookPicker('dashboard');
+  const charts = {};
+  G.cleanup.push(() => Object.values(charts).forEach(c => c.destroy()));
+  let sum = null, liveOn = false;
+
+  const drawStatic = (s) => {
+    const explore = s.reward !== 'game';
+    $('#mainCharts').innerHTML = `${chartCard('score', explore && s.reward === 'explore' ? 'Score per attempt' : 'Score per attempt',
+        '<span><i class="dot"></i>each attempt</span><span><i></i>average</span>')}
+      ${explore ? chartCard('screens', 'New screens discovered per attempt', '<span><i class="dot"></i>each attempt</span><span><i></i>average</span>') : ''}
+      ${chartCard('length', 'How long each attempt lasted', '<span><i class="dot"></i>each attempt</span><span><i></i>average</span>', true, 'In decisions (4 frames each). Longer usually means surviving longer.')}`;
+    for (const id of ['score', 'screens', 'length', 'entropy', 'ev', 'vloss', 'speed']) {
+      const c = $(`#ch_${id}`); if (!c) continue;
+      charts[id] = new GLChart.Chart(c, { tipTitle: 'Step', zero: !['entropy', 'ev'].includes(id) });
+    }
+  };
+
+  const loadCharts = async () => {
+    const [ep, st] = await Promise.all([api.get(`/api/runs/${runName}/episodes`), api.get(`/api/runs/${runName}/stats`)]);
+    const win = Math.max(5, Math.floor(ep.steps.length / 25));
+    const pair = (y) => [{ x: ep.steps, y, type: 'scatter', name: 'This attempt', color: '--dot' },
+                         { x: ep.steps, y: GLChart.rolling(y, win), type: 'line', name: `Average (last ${win})` }];
+    charts.score?.set(pair(ep.score));
+    charts.screens?.set(pair(ep.screens));
+    charts.length?.set(pair(ep.length));
+    const line = (y, name) => [{ x: st.steps, y, type: 'line', name }];
+    charts.entropy?.set(line(st.entropy_loss.map(v => v == null ? null : -v), 'Entropy'));
+    charts.ev?.set(line(st.explained_variance, 'Explained variance'));
+    charts.vloss?.set(line(st.value_loss, 'Value loss'));
+    charts.speed?.set(line(st.steps_per_sec, 'Steps / sec'));
+  };
+
+  const loadSummary = async () => {
+    const s = await api.get(`/api/runs/${runName}`);
+    const first = !sum; sum = s;
+    if (first) drawStatic(s);
+    const st = s.status || {};
+    $('#dHead').innerHTML = `<h1>${esc(s.config?.label || prettyGame(s.game))}</h1>${stateBadge(s.state)}<span class="badge">${esc(sysOf(s.game))}</span>
+      <span class="badge ${s.reward === 'game' ? 'green' : 'amber'}">${s.reward === 'game' ? 'Goal: high score' : s.reward === 'explore' ? 'Goal: explore' : 'Goal: score + curiosity'}</span>`;
+    $('#dSub').textContent = `${s.n_envs} game copies · ${st.device === 'cuda' ? 'GPU' : 'CPU'}${s.config?.state ? ' · starts at ' + s.config.state : ''}`;
+    const pct = s.target ? Math.min(100, s.steps / s.target * 100) : 0;
+    $('#pBar').style.width = pct + '%';
+    $('#pText').textContent = `${human(s.steps)} of ${human(s.target)} steps (${pct.toFixed(pct < 10 ? 1 : 0)}%)`;
+    $('#pEta').textContent = isActive(s.state) ? `${st.elapsed_sec ? duration(st.elapsed_sec) + ' elapsed · ' : ''}${st.eta_sec ? 'about ' + duration(st.eta_sec) + ' left' : ''}` : '';
+    const tiles = [
+      ['Steps', human(s.steps), 'decisions made'], ['Attempts', fmt(s.episodes), 'episodes played'],
+      ['Best milestone', fmt(s.best), 'score in a recorded attempt'], ['Recent average', fmt(s.avg50), 'last 50 attempts'],
+      ['Speed', st.steps_per_sec ? Math.round(st.steps_per_sec) + '/s' : '–', 'steps per second'],
+      ['Clips', fmt(s.clips), 'recorded so far'],
+    ];
+    $('#tiles').innerHTML = tiles.map(([k, v, d]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${d}</div></div>`).join('');
+    const A = [];
+    if (isActive(s.state)) A.push(`<button class="btn danger" id="aStop" ${s.state === 'stopping' ? 'disabled' : ''}>■ Stop &amp; save</button>`);
+    else A.push(`<button class="btn primary" id="aResume">▶ Continue training</button>`);
+    A.push(`<button class="btn" onclick="go('watch/${s.name}')">Watch</button><button class="btn" onclick="go('recordings/${s.name}')">Recordings</button>`);
+    $('#dActions').innerHTML = A.join('');
+    $('#aStop') && ($('#aStop').onclick = async () => { await api.post(`/api/runs/${runName}/stop`); toast('Stopping after the current step. It will save, record a final clip and build the highlight reel.'); loadSummary(); });
+    $('#aResume') && ($('#aResume').onclick = () => resumeDialog(runName, loadSummary));
+    $('#dAlert').innerHTML = ['crashed', 'error'].includes(s.state) ? `<div class="callout bad" style="margin-bottom:14px"><b>Training stopped unexpectedly.</b>
+      ${esc(st.error || '')} Your progress up to the last milestone is saved; press Continue to pick up from there.
+      ${s.log_tail ? `<details style="margin-top:8px"><summary>Technical details</summary><pre class="log">${esc(s.log_tail)}</pre></details>` : ''}</div>` : '';
+    $('#journal').innerHTML = s.journal.slice().reverse().map(l => {
+      const m = l.match(/^- (\S+ \S+) - (.*)$/); const when = m ? m[1] : '', text = m ? m[2] : l;
+      return `<li class="${text.includes('new best') ? 'best' : ''}"><span class="when">${esc(when)}</span>${esc(text).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`.*?`/g, '')}</li>`;
+    }).join('') || '<li class="muted">Entries appear at each milestone.</li>';
+    const wantLive = isActive(s.state) && s.config?.rec?.live_view !== false;
+    if (wantLive && !liveOn) {
+      liveOn = true; $('#liveBox').innerHTML = '<img id="liveImg" alt="live">';
+      stream($('#liveImg'), `/api/runs/${runName}/live.mjpg`);
+    } else if (!wantLive && !liveOn && s.has_live) {
+      $('#liveBox').innerHTML = `<img src="/api/runs/${runName}/file/live.jpg?t=${Date.now()}" alt=""><div class="hud">Last frame (training ${s.state})</div>`;
+    }
+  };
+  const loadLive = async () => {
+    if (!liveOn) return;
+    const l = await api.get(`/api/runs/${runName}/live.json`).catch(() => ({}));
+    if (l.t) $('#liveHud').innerHTML = `<span>score <b>${fmt(l.score)}</b></span><span>pressing <b>${esc(l.action)}</b></span>${l.screens ? `<span>new screens <b>${l.screens}</b></span>` : ''}`;
+  };
+  await loadSummary(); await loadCharts();
+  every(3000, () => loadSummary().catch(() => {}));
+  every(1000, loadLive);
+  every(10000, () => loadCharts().catch(() => {}));
+  $('.page').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-chart-export]'); if (!b) return;
+    const map = { score: 'score', screens: 'screens', length: 'length', entropy: 'entropy', ev: 'explained_variance', vloss: 'value_loss', speed: 'speed' };
+    runExport(runName, { type: 'chart', chart: map[b.dataset.chartExport], format: 'png', dark: document.documentElement.dataset.theme === 'dark' });
+  });
+};
+
+function resumeDialog(runName, after) {
+  modal({ title: 'Continue training', body: `<p class="muted">Picks up exactly where it stopped.</p><div class="choice-grid" id="more">
+    ${[[1_000_000, '+1M'], [2_000_000, '+2M'], [5_000_000, '+5M'], [10_000_000, '+10M']].map(([v, l], i) =>
+      `<div class="choice ${i === 1 ? 'on' : ''}" data-v="${v}"><b>${l} steps</b></div>`).join('')}</div>`,
+    actions: [{ label: 'Cancel' }, { label: 'Continue', kind: 'primary', run: async (m) => {
+      await api.post(`/api/runs/${runName}/resume`, { steps: +$('#more .on', m).dataset.v });
+      toast('Training resumed.'); refreshRuns(); after && after(); } }] });
+  setTimeout(() => { const g = $('#more'); g && (g.onclick = (e) => { const c = e.target.closest('.choice'); if (!c) return; $$('#more .choice').forEach(x => x.classList.remove('on')); c.classList.add('on'); }); });
+}
+
+/* ================================================================ EXPORT JOBS */
+async function runExport(runName, body) {
+  const t = toast('Exporting… this can take a moment for long videos.', '', 0);
+  try {
+    let j = await api.post(`/api/runs/${runName}/export`, body);
+    while (j.state === 'working') { await new Promise(r => setTimeout(r, 800)); j = await api.get(`/api/jobs/${j.id}`); }
+    t.remove();
+    if (j.state === 'error') throw new Error(j.error);
+    toast(`Exported <b>${esc(j.file)}</b>. <a href="${j.url}?download=1">Download</a>${j.copied_to ? `<br><span class="small">Also saved to ${esc(j.copied_to)}</span>` : ''}`, '', 12000);
+    G.onExport && G.onExport();
+    return j;
+  } catch (e) { t.remove(); fail(e); }
+}
+
+/* ================================================================ RECORDINGS */
+const KIND = { milestone: ['blue', 'Milestone'], catch: ['green', 'Best moment'], watch: ['violet', 'Watch recording'], human: ['amber', 'You playing'] };
+
+pages.recordings = async (runName) => {
+  await refreshRuns();
+  if (!G.runs.length) { main.innerHTML = `<div class="page"><h1>Recordings &amp; export</h1><div class="callout" style="margin-top:16px">Nothing recorded yet. Start a training run and clips appear here at each milestone.</div></div>`; return; }
+  runName = runName || (G.runs.find(r => isActive(r.state)) || G.runs.find(r => r.clips) || G.runs[0]).name;
+  const run = G.runs.find(r => r.name === runName) || G.runs[0];
+  runName = run.name;
+  const [clips, exportsList, models] = await Promise.all([api.get(`/api/runs/${runName}/clips`), api.get(`/api/runs/${runName}/exports`), api.get(`/api/runs/${runName}/models`)]);
+  const kinds = [...new Set(clips.map(c => c.kind))];
+  main.innerHTML = `<div class="page">
+    <div class="page-head"><div class="grow"><h1>Recordings &amp; export</h1><p>${esc(run.config?.label || prettyGame(run.game))}: ${clips.length} clip${clips.length === 1 ? '' : 's'}</p></div>
+      ${runPicker(G.runs, runName, 'recordings')}<button class="btn" id="openFolder">Open exports folder</button></div>
+    <div class="grid" style="grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)">
+      <div class="card"><div class="chart-head"><h2>Highlight reel</h2><span class="tiny">every milestone, back to back</span></div>
+        ${run.has_reel ? `<video controls preload="metadata" style="width:100%;border-radius:8px;background:#000" src="/api/runs/${runName}/file/highlights.mp4"></video>`
+          : `<div class="screen"><div class="empty">The reel is built automatically when training finishes,<br>or make one now with the button below.</div></div>`}
+        <div class="row" style="margin-top:12px"><button class="btn primary" data-x="reel">Make highlight reel…</button>
+          ${run.has_reel ? `<a class="btn" href="/api/runs/${runName}/file/highlights.mp4?download=1">Download</a>` : ''}</div></div>
+      <div class="card"><h2>Export</h2><div class="stack">
+        ${[['reel', 'Highlight reel', 'Milestones stitched together with title cards'],
+           ['timelapse', 'Training timelapse', 'The whole learning process, sped up'],
+           ['chart', 'Charts', 'Score and training graphs as images'],
+           ['data', 'Data (CSV)', 'Every attempt and training stat, for Excel or Sheets'],
+           ['model', 'AI brain', 'The trained model file, at any milestone'],
+           ['run', 'Full backup', 'The whole run in one .zip, to move to another PC']].map(([k, t, d]) =>
+          `<div class="row"><div style="flex:1"><b>${t}</b><div class="tiny">${d}</div></div><button class="btn sm" data-x="${k}">Export…</button></div>`).join('')}
+      </div></div></div>
+    <div class="section-title">Clips</div>
+    ${clips.length ? `<div class="chips" id="kinds" style="margin-bottom:12px"><button class="chip on" data-k="">All (${clips.length})</button>
+      ${kinds.map(k => `<button class="chip" data-k="${k}">${(KIND[k] || ['', k])[1]}</button>`).join('')}</div><div class="clips" id="clips"></div>`
+      : '<div class="callout">No clips in this run yet.</div>'}
+    <div class="section-title">Exported files</div>
+    <div class="card" id="exportsBox"></div></div>`;
+  hookPicker('recordings');
+  const drawClips = () => {
+    const k = $('#kinds .on')?.dataset.k || '';
+    $('#clips').innerHTML = clips.filter(c => !k || c.kind === k).map(c => {
+      const [col, lab] = KIND[c.kind] || ['', c.kind];
+      return `<div class="clip"><video controls preload="metadata" src="/api/runs/${runName}/file/${c.preview}"></video>
+        <div class="body"><div class="meta"><span class="badge ${col}">${lab}</span>
+          ${c.kind === 'milestone' || c.kind === 'catch' ? `<span class="badge">${human(c.steps)} steps</span>` : ''}
+          <span class="badge">score ${fmt(c.score)}</span><span class="tiny">${c.seconds}s${c.audio ? ' · 🔊' : ''}</span></div>
+          <div class="small" style="margin-bottom:8px">${esc(c.title || '')}</div>
+          <div class="row"><button class="btn sm primary" data-clip="${esc(c.name)}">Export…</button>
+          <a class="btn sm" href="/api/runs/${runName}/file/${c.preview}?download=1">Download</a><span class="spacer"></span>
+          <button class="btn sm ghost danger" data-del="${esc(c.name)}">Delete</button></div></div></div>`;
+    }).join('');
+  };
+  const drawExports = async () => {
+    const list = await api.get(`/api/runs/${runName}/exports`);
+    $('#exportsBox').innerHTML = list.length ? `<ul class="exports">${list.map(f => `<li><span style="flex:1">${esc(f.name)}</span>
+      <span class="tiny">${(f.size / 1048576).toFixed(1)} MB</span><a class="btn sm" href="/api/runs/${runName}/file/exports/${encodeURIComponent(f.name)}?download=1">Download</a>
+      ${/\.(mp4|webm)$/.test(f.name) ? `<a class="btn sm" target="_blank" href="/api/runs/${runName}/file/exports/${encodeURIComponent(f.name)}">Play</a>` : ''}
+      ${/\.(png|svg|gif)$/.test(f.name) ? `<a class="btn sm" target="_blank" href="/api/runs/${runName}/file/exports/${encodeURIComponent(f.name)}">View</a>` : ''}</li>`).join('')}</ul>`
+      : '<div class="muted small">Nothing exported yet. Exports also get copied to your exports folder (see Settings).</div>';
+  };
+  G.onExport = drawExports; G.cleanup.push(() => G.onExport = null);
+  if (clips.length) {
+    drawClips();
+    $('#kinds').onclick = (e) => { const c = e.target.closest('.chip'); if (!c) return; $$('#kinds .chip').forEach(x => x.classList.remove('on')); c.classList.add('on'); drawClips(); };
+    $('#clips').onclick = async (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.clip) clipExportDialog(runName, clips.find(c => c.name === b.dataset.clip));
+      if (b.dataset.del && await confirmBox('Delete clip?', 'This removes the clip and its master copy.')) {
+        await api.del(`/api/runs/${runName}/clips/${b.dataset.del}`); route();
+      }
+    };
+  }
+  drawExports();
+  $('#openFolder').onclick = () => api.post('/api/open', { exports: true }).catch(fail);
+  $('.page').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-x]'); if (!b) return;
+    exportDialog(b.dataset.x, runName, run, models);
+  });
+};
+
+const OVERLAY_OPTS = [['score', 'Score'], ['buttons', 'Buttons pressed'], ['steps', 'Label / progress'], ['brain', '"AI is thinking" panel'], ['vision', "AI's-eye view"]];
+function overlayBoxes(defaults = { score: true, buttons: true, steps: true, brain: false, vision: false }) {
+  return `<div class="row wrap small">${OVERLAY_OPTS.map(([k, l]) => `<label class="check"><input type="checkbox" data-ov="${k}" ${defaults[k] ? 'checked' : ''}><div>${l}</div></label>`).join('')}</div>`;
+}
+const readOverlay = (m) => { const o = {}; $$('[data-ov]', m).forEach(c => o[c.dataset.ov] = c.checked); return o; };
+const FORMAT_SEG = (v = 'mp4') => seg('format', [['mp4', 'MP4'], ['webm', 'WebM'], ['gif', 'GIF']], v);
+const SCALE_SEG = (v = 3) => seg('scale', [[1, '1×'], [2, '2×'], [3, '3×'], [4, '4×']], v);
+
+function clipExportDialog(runName, clip) {
+  modal({ title: `Export clip`, wide: true, body: `<div class="grid g2">
+    <div><video controls src="/api/runs/${runName}/file/${clip.preview}" style="width:100%;border-radius:8px;background:#000"></video>
+      <p class="tiny">${esc(clip.title || '')} · ${clip.seconds}s · score ${fmt(clip.score)}</p></div>
+    <div class="stack">
+      <label class="field">Format ${FORMAT_SEG()}</label>
+      <label class="field">Size (× original pixels) ${SCALE_SEG(3)}</label>
+      <label class="field">Speed ${seg('speed', [['slow', '½× slow-mo'], [1, '1×'], [2, '2×'], [4, '4×'], [8, '8×']], 1)}</label>
+      <div class="row"><label class="field" style="flex:1">Start at (sec)<input type="number" id="tStart" min="0" step="0.5" value="0"></label>
+        <label class="field" style="flex:1">End at (sec)<input type="number" id="tEnd" min="0" step="0.5" placeholder="${clip.seconds}"></label></div>
+      <div><h3>Overlay</h3>${overlayBoxes()}</div>
+      <label class="check"><input type="checkbox" id="xAudio" ${clip.audio ? 'checked' : 'disabled'}><div><b>Include game audio</b>
+        <span>${clip.audio ? 'Follows the speed and trim. Not available for GIF.' : 'This clip has no audio.'}</span></div></label>
+      <p class="tiny">GIFs are capped at 15 fps to keep the file size sensible.</p></div></div>`,
+    actions: [{ label: 'Cancel' }, { label: 'Export', kind: 'primary', run: (m) => {
+      const sp = segVal(m, 'speed');
+      runExport(runName, { type: 'clip', clip: clip.name, format: segVal(m, 'format'), scale: +segVal(m, 'scale'),
+        speed: sp === 'slow' ? 1 : +sp, slowmo: sp === 'slow', start: +$('#tStart', m).value || 0,
+        end: $('#tEnd', m).value || null, overlay: readOverlay(m), audio: $('#xAudio', m).checked });
+    } }] });
+}
+
+function exportDialog(kind, runName, run, models) {
+  const D = {
+    reel: ['Highlight reel', `<div class="stack"><label class="field">Format ${FORMAT_SEG()}</label>
+      <label class="field">Size ${SCALE_SEG(2)}</label>
+      <label class="field">Seconds from each milestone ${seg('secs', [[5, '5'], [10, '10'], [15, '15'], [30, '30'], [60, '60']], 15)}</label>
+      <label class="check"><input type="checkbox" id="xCatch"><div><b>Include best-moment catches</b></div></label>
+      <label class="check"><input type="checkbox" id="xTitles" checked><div><b>Title cards</b><span>"After 500K steps" between clips</span></div></label>
+      <label class="check"><input type="checkbox" id="xAudio" checked><div><b>Include game audio</b><span>Silence plays under title cards</span></div></label>
+      <div><h3>Overlay</h3>${overlayBoxes()}</div></div>`,
+      (m) => ({ type: 'reel', format: segVal(m, 'format'), scale: +segVal(m, 'scale'), seconds: +segVal(m, 'secs'),
+        catches: $('#xCatch', m).checked, titles: $('#xTitles', m).checked, overlay: readOverlay(m), audio: $('#xAudio', m).checked })],
+    timelapse: ['Training timelapse', `<div class="stack"><label class="field">Format ${FORMAT_SEG()}</label>
+      <label class="field">Size ${SCALE_SEG(2)}</label>
+      <label class="field">Playback speed (frames per second) ${seg('fps', [[15, '15'], [30, '30'], [60, '60']], 30)}</label>
+      <label class="check"><input type="checkbox" id="xLabel" checked><div><b>Show the training step</b></div></label>
+      ${run.config?.rec?.timelapse === false ? '<div class="callout warn">Timelapse recording was off for this run.</div>' : ''}</div>`,
+      (m) => ({ type: 'timelapse', format: segVal(m, 'format'), scale: +segVal(m, 'scale'), fps: +segVal(m, 'fps'), label: $('#xLabel', m).checked })],
+    chart: ['Chart image', `<div class="stack"><label class="field">Chart <select id="xChart">
+        <option value="score">Score per attempt</option><option value="screens">New screens per attempt</option><option value="length">Attempt length</option>
+        <option value="entropy">Exploration (entropy)</option><option value="explained_variance">Prediction quality</option>
+        <option value="value_loss">Value loss</option><option value="speed">Training speed</option></select></label>
+      <label class="field">Format ${seg('format', [['png', 'PNG'], ['svg', 'SVG'], ['pdf', 'PDF']], 'png')}</label>
+      <label class="field">Background ${seg('bg', [['light', 'Light'], ['dark', 'Dark']], document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light')}</label></div>`,
+      (m) => ({ type: 'chart', chart: $('#xChart', m).value, format: segVal(m, 'format'), dark: segVal(m, 'bg') === 'dark' })],
+    data: ['Data (CSV)', `<p>Exports <b>attempts.csv</b> (every attempt: score, length, screens), <b>training_stats.csv</b>, the journal and settings, zipped.</p>`,
+      () => ({ type: 'data' })],
+    model: ['AI brain', `<label class="field">Which version <select id="xModel">${models.map(m =>
+        `<option value="${m}">${m.startsWith('step_') ? 'After ' + human(+m.slice(5)) + ' steps' : m[0].toUpperCase() + m.slice(1)}</option>`).join('')}</select></label>
+      <p class="tiny">A Stable-Baselines3 PPO model (.zip). Load it with PPO.load() or drop it into another Game Learner's run folder.</p>`,
+      (m) => ({ type: 'model', model: $('#xModel', m).value })],
+    run: ['Full backup', `<label class="check"><input type="checkbox" id="xModels" checked><div><b>Include AI brains</b><span>Needed to keep training or watching on another PC</span></div></label>
+      <label class="check"><input type="checkbox" id="xTl"><div><b>Include timelapse frames</b><span>Can be large</span></div></label>`,
+      (m) => ({ type: 'run', models: $('#xModels', m).checked, timelapse: $('#xTl', m).checked })],
+  }[kind];
+  modal({ title: `Export: ${D[0]}`, body: D[1], actions: [{ label: 'Cancel' }, { label: 'Export', kind: 'primary', run: (m) => { runExport(runName, D[2](m)); } }] });
+}
+
+/* ================================================================ WATCH */
+pages.watch = async (runName) => {
+  await refreshRuns();
+  const runs = G.runs.filter(r => !r.human);
+  if (!runs.length) { main.innerHTML = `<div class="page"><h1>Watch the AI</h1><div class="callout" style="margin-top:16px">Train a game first.</div></div>`; return; }
+  runName = runName || (runs.find(r => r.clips) || runs[0]).name;
+  const models = await api.get(`/api/runs/${runName}/models`).catch(() => []);
+  const mLabel = (m) => m.startsWith('step_') ? `After ${human(+m.slice(5))} steps` : ({ best: 'Best so far', final: 'Final', latest: 'Latest' }[m] || m);
+  const ordered = ['best', 'latest', 'final'].filter(m => models.includes(m)).concat(models.filter(m => m.startsWith('step_')).reverse());
+  main.innerHTML = `<div class="page">
+    <div class="page-head"><div class="grow"><h1>Watch the AI play</h1><p>Load any saved version of its brain and watch it live. Hit record to keep a clip.</p></div>${runPicker(runs, runName, 'watch')}</div>
+    ${ordered.length ? '' : '<div class="callout warn" style="margin-bottom:14px">No saved brain yet. One is saved at the first milestone.</div>'}
+    <div class="card" style="margin-bottom:16px"><div class="row wrap">
+      <label class="field">Which brain <select id="wModel">${ordered.map(m => `<option value="${m}">${mLabel(m)}</option>`).join('')}</select></label>
+      <label class="field">Speed ${seg('speed', [[0.5, '½×'], [1, '1×'], [2, '2×'], [4, '4×']], 1)}</label>
+      <label class="check" style="margin-top:16px"><input type="checkbox" id="wDet"><div><b>Always pick its top choice</b><span>Off = plays like it does in training</span></div></label>
+      <span class="spacer"></span>
+      <button class="btn primary big" id="wStart" ${ordered.length ? '' : 'disabled'}>▶ Start</button>
+      <button class="btn big hidden" id="wStop">■ Stop</button></div></div>
+    <div class="stage"><div class="screen" id="wScreen"><div class="empty">Press Start to watch.</div></div>
+      <div class="stack"><div class="card"><h2>Now</h2><div class="keys" id="wNow"><span class="muted">–</span></div></div>
+        <div class="card"><h2>AI is thinking</h2><div class="think" id="wThink"><span class="muted small">Its top choices and how sure it is.</span></div></div>
+        <div class="card"><div class="row wrap"><button class="btn" id="wRec" disabled><i class="rec-dot"></i>Record</button>${soundButton()}
+          <a class="btn" href="#/live">Go live…</a></div>
+          <p class="tiny" id="wRecInfo">Recordings (with game audio) go to this run's Recordings page. Sound plays at 1× speed only.</p></div></div></div></div>`;
+  hookSoundButton();
+  hookPicker('watch');
+  let live = false;
+  const poll = async () => {
+    const s = await api.get('/api/session').catch(() => null);
+    if (!s || s.kind !== 'watch') return;
+    if (s.error) { fail(s.error); stop(); return; }
+    const i = s.info || {};
+    $('#wNow').innerHTML = `<span>Attempt</span><b>${i.attempt ?? '–'}</b><span>Score</span><b class="mono">${fmt(i.score)}</b>
+      ${i.screens != null ? `<span>New screens</span><b>${i.screens}</b>` : ''}<span>Pressing</span><b>${esc(i.action || i.status || '–')}</b><span>Brain</span><b>${esc(mLabel(i.model || ''))}</b>`;
+    if (i.probs) $('#wThink').innerHTML = i.probs.map(([n, p]) => `<div class="r"><span>${esc(n)}</span><div class="bar"><i style="width:${(p * 100).toFixed(1)}%"></i></div><span class="mono tiny">${Math.round(p * 100)}%</span></div>`).join('');
+    $('#wRec').classList.toggle('recording', s.recording);
+    $('#wRec').innerHTML = s.recording ? `<i class="rec-dot"></i>Stop recording (${s.recorded_seconds}s)` : '<i class="rec-dot"></i>Record';
+  };
+  const stop = async () => {
+    const r = await api.post('/api/session/stop').catch(() => ({}));
+    if (r.saved) toast(`Clip saved. <a href="#/recordings/${r.run}">Open recordings</a>`);
+    live = false; sound.stop(); $('#wScreen').innerHTML = '<div class="empty">Stopped.</div>';
+    $('#wStart').classList.remove('hidden'); $('#wStop').classList.add('hidden'); $('#wRec').disabled = true;
+  };
+  $('#wStart').onclick = async () => {
+    try {
+      await api.post('/api/session/watch', { run: runName, model: $('#wModel').value, deterministic: $('#wDet').checked, speed: +segVal(main, 'speed') });
+      live = true;
+      $('#wScreen').innerHTML = '<img id="wImg" alt="">'; stream($('#wImg'), '/api/session/stream.mjpg?' + Date.now());
+      sound.start();
+      $('#wStart').classList.add('hidden'); $('#wStop').classList.remove('hidden'); $('#wRec').disabled = false;
+    } catch (e) { fail(e); }
+  };
+  $('#wStop').onclick = stop;
+  $('[data-seg="speed"]').addEventListener('change', () => live && api.post('/api/session/control', { speed: +segVal(main, 'speed') }));
+  $('#wRec').onclick = async () => {
+    const s = await api.get('/api/session');
+    const r = await api.post('/api/session/control', { record: !s.recording }).catch(fail);
+    if (r && r.saved) toast(`Clip saved. <a href="#/recordings/${r.run}">Open recordings</a>`);
+  };
+  every(500, () => live && poll());
+  G.cleanup.push(() => { sound.stop(); if (live && !(G.stream && G.stream.live && G.stream.source === 'session')) api.post('/api/session/stop'); });
+};
+
+/* ================================================================ PLAY */
+const KEYMAP = { ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT', KeyX: 'A', KeyZ: 'B', KeyS: 'X', KeyA: 'Y',
+  KeyQ: 'L', KeyW: 'R', Enter: 'START', Backspace: 'SELECT', ShiftRight: 'SELECT', KeyC: 'C' };
+const PADMAP = { 0: 'B', 1: 'A', 2: 'Y', 3: 'X', 4: 'L', 5: 'R', 8: 'SELECT', 9: 'START', 12: 'UP', 13: 'DOWN', 14: 'LEFT', 15: 'RIGHT' };
+
+pages.play = async (gameArg) => {
+  const gl = await api.get('/api/games');
+  if (!gl.length) { main.innerHTML = `<div class="page"><h1>Play it yourself</h1><div class="callout" style="margin-top:16px">Add a game first.</div></div>`; return; }
+  const sel = gl.find(g => g.game === gameArg) || gl[0];
+  main.innerHTML = `<div class="page">
+    <div class="page-head"><div class="grow"><h1>Play it yourself</h1><p>Get past menus, save a starting point for the AI, or record your own run.</p></div></div>
+    <div class="card" style="margin-bottom:16px"><div class="row wrap">
+      <label class="field">Game <select id="pGame">${gl.map(g => `<option value="${esc(g.game)}" ${g === sel ? 'selected' : ''}>${esc(g.title)} (${esc(sysOf(g.game))})</option>`).join('')}</select></label>
+      <label class="field">Start from <select id="pState"></select></label>
+      <span class="spacer"></span><button class="btn primary big" id="pStart">▶ Start</button><button class="btn big hidden" id="pStop">■ Stop</button></div></div>
+    <div class="stage"><div class="screen" id="pScreen" tabindex="0"><div class="empty">Press Start, then click the game to use the keyboard.<br>Gamepads work too.</div></div>
+      <div class="stack">
+        <div class="card"><h2>Save a starting point</h2><p class="small muted" style="margin-top:-6px">The AI will begin every attempt from this exact moment.</p>
+          <div class="row"><input type="text" id="pName" value="start" style="flex:1"><button class="btn primary" id="pSave" disabled>Save here</button></div></div>
+        <div class="card"><div class="row wrap"><button class="btn" id="pRec" disabled><i class="rec-dot"></i>Record</button>
+          <button class="btn" id="pReset" disabled>↺ Restart</button><button class="btn" id="pThumb" disabled title="Use the current screen as this game's picture in the library">Set as cover</button>
+          ${soundButton()}<a class="btn" href="#/live">Go live…</a></div>
+          <div class="row" style="margin-top:10px"><span class="small muted">Speed</span>${seg('pspeed', [[0.5, '½×'], [1, '1×'], [2, '2×']], 1)}</div></div>
+        <div class="card"><h2>Controls</h2><div class="keys">
+          <span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></span><span>D-pad</span>
+          <span><kbd>X</kbd> <kbd>Z</kbd></span><span>A · B</span><span><kbd>S</kbd> <kbd>A</kbd></span><span>X · Y</span>
+          <span><kbd>Q</kbd> <kbd>W</kbd></span><span>L · R</span><span><kbd>Enter</kbd></span><span>Start</span><span><kbd>Backspace</kbd></span><span>Select</span></div>
+          <div class="tiny" style="margin-top:8px">Holding:</div><div class="pad-held" id="pHeld"></div><div class="tiny" id="pPad"></div></div>
+      </div></div></div>`;
+  const fillStates = () => {
+    const g = gl.find(x => x.game === $('#pGame').value);
+    $('#pState').innerHTML = [['', g.builtin_states.length ? 'Game default' : 'Power-on']]
+      .concat(g.user_states.map(s => [s, s + ' (yours)'])).concat(g.builtin_states.map(s => [s, s]))
+      .map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+  };
+  $('#pGame').onchange = fillStates; fillStates();
+  let live = false; const held = new Set(); let padHeld = new Set(); let lastSent = '';
+  const send = () => {
+    const all = [...new Set([...held, ...padHeld])].sort(); const key = all.join(',');
+    $('#pHeld').innerHTML = all.map(b => `<span class="badge blue">${b}</span>`).join('');
+    if (key === lastSent || !live) return; lastSent = key;
+    api.post('/api/session/input', { held: all }).catch(() => {});
+  };
+  const typing = () => ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName);
+  const kd = (e) => { if (!live || typing() || !KEYMAP[e.code]) return; e.preventDefault(); held.add(KEYMAP[e.code]); send(); };
+  const ku = (e) => { if (!KEYMAP[e.code]) return; held.delete(KEYMAP[e.code]); send(); };
+  window.addEventListener('keydown', kd); window.addEventListener('keyup', ku);
+  let raf;
+  const padLoop = () => {
+    const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+    const now = new Set();
+    if (pads[0]) {
+      const p = pads[0];
+      p.buttons.forEach((b, i) => { if (b.pressed && PADMAP[i]) now.add(PADMAP[i]); });
+      if (p.axes[0] < -0.5) now.add('LEFT'); if (p.axes[0] > 0.5) now.add('RIGHT');
+      if (p.axes[1] < -0.5) now.add('UP'); if (p.axes[1] > 0.5) now.add('DOWN');
+      $('#pPad').textContent = 'Gamepad: ' + p.id.slice(0, 40);
+    }
+    if ([...now].join() !== [...padHeld].join()) { padHeld = now; send(); }
+    raf = requestAnimationFrame(padLoop);
+  };
+  padLoop();
+  G.cleanup.push(() => { window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku); cancelAnimationFrame(raf); sound.stop();
+    if (live && !(G.stream && G.stream.live && G.stream.source === 'session')) api.post('/api/session/stop'); });
+  const setLive = (on) => {
+    live = on; ['pSave', 'pRec', 'pReset', 'pThumb'].forEach(id => $('#' + id).disabled = !on);
+    $('#pStart').classList.toggle('hidden', on); $('#pStop').classList.toggle('hidden', !on);
+  };
+  $('#pStart').onclick = async () => {
+    try {
+      await api.post('/api/session/play', { game: $('#pGame').value, state: $('#pState').value || null });
+      $('#pScreen').innerHTML = '<img id="pImg" alt="">'; stream($('#pImg'), '/api/session/stream.mjpg?' + Date.now());
+      sound.start(); setLive(true); $('#pScreen').focus();
+    } catch (e) { fail(e); }
+  };
+  $('#pStop').onclick = async () => {
+    const r = await api.post('/api/session/stop').catch(() => ({}));
+    if (r.saved) toast(`Recording saved. <a href="#/recordings/${r.run}">Open recordings</a>`);
+    setLive(false); sound.stop(); $('#pScreen').innerHTML = '<div class="empty">Stopped.</div>';
+  };
+  $('#pScreen').onclick = () => $('#pScreen').focus();
+  $('#pSave').onclick = async () => {
+    const name = ($('#pName').value.trim() || 'start').replace(/[^\w.-]+/g, '_');
+    await api.post('/api/session/control', { save_state: name });
+    toast(`Saved starting point <b>${esc(name)}</b>. <a href="#/train/${encodeURIComponent($('#pGame').value)}">Train from here</a>`, '', 8000);
+    $('#pScreen').focus();
+  };
+  $('#pRec').onclick = async () => {
+    const s = await api.get('/api/session');
+    const r = await api.post('/api/session/control', { record: !s.recording });
+    $('#pRec').classList.toggle('recording', !s.recording);
+    $('#pRec').innerHTML = !s.recording ? '<i class="rec-dot"></i>Stop recording' : '<i class="rec-dot"></i>Record';
+    if (r.saved) toast(`Recording saved. <a href="#/recordings/${r.run}">Open recordings</a>`);
+    $('#pScreen').focus();
+  };
+  $('#pReset').onclick = () => { api.post('/api/session/control', { reset: true }); $('#pScreen').focus(); };
+  $('#pThumb').onclick = async () => { await api.post('/api/session/control', { thumbnail: true }); toast('Cover image updated.'); $('#pScreen').focus(); };
+  hookSoundButton();
+  $('[data-seg="pspeed"]').addEventListener('change', () => live && api.post('/api/session/control', { speed: +segVal(main, 'pspeed') }));
+  every(1000, async () => {
+    if (!live) return;
+    const s = await api.get('/api/session').catch(() => null);
+    if (s && s.error) { fail(s.error); setLive(false); }
+  });
+};
+
+/* ================================================================ GO LIVE */
+const KEY_HELP = {
+  youtube: 'YouTube Studio → Create → Go live → Stream. Copy the <b>Stream key</b>. (First time? YouTube can take up to 24 h to enable live streaming.)',
+  twitch: 'Twitch Creator Dashboard → Settings → Stream. Copy the <b>Primary Stream key</b>.',
+  kick: 'Kick Dashboard → Settings → Stream URL &amp; Key. Paste <b>both</b> the Stream URL and the Stream key.',
+  facebook: 'Facebook Live Producer → choose "Streaming software". Copy the <b>Stream key</b>.',
+  custom: 'Any RTMP / RTMPS server (Restream, your own server…). Put the full address in Server URL; the key is optional.',
+};
+
+pages.live = async () => {
+  const st = await api.get('/api/stream'); G.stream = st;
+  const S = st.settings;
+  const can = { training: !!st.active_training, session: ['watch', 'play'].includes(st.session) };
+  const srcDefault = st.source || (can.training ? 'training' : 'session');
+  main.innerHTML = `<div class="page">
+    <div class="page-head"><div class="grow"><h1>Go live</h1>
+      <p>Stream to YouTube, Twitch and others while the AI learns. Streaming saves nothing to disk.</p></div>
+      <span id="liveState"></span></div>
+    <div class="grid" style="grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);align-items:start">
+      <div class="stack">
+        <div class="card"><div class="chart-head"><h2>What viewers see</h2><div class="legend" id="liveStats"></div></div>
+          <div class="screen" id="lvScreen" style="aspect-ratio:16/9"><div class="empty">Press <b>Preview</b> to see the broadcast without going live.</div></div></div>
+        <div class="card"><h2>Using OBS instead?</h2><p class="small muted" style="margin:-4px 0 8px">Add a <b>Browser Source</b> in OBS with this address (1280 × 720), then press Preview here. Game audio is not sent to OBS this way; use the app's sound with OBS's desktop audio.</p>
+          <div class="row"><input type="text" readonly value="http://localhost:8765/broadcast" style="flex:1" id="obsUrl"><button class="btn" id="copyObs">Copy</button></div></div>
+      </div>
+      <div class="card"><div class="stack">
+        <h2>1 · What to stream</h2>
+        <div class="choice-grid" id="lvSrc" style="grid-template-columns:1fr 1fr">
+          <div class="choice ${srcDefault === 'training' ? 'on' : ''}" data-v="training"><b>AI training</b><span>${can.training ? 'Game copy #1, sped up, with the learning curve. No game audio (it runs faster than real time).' : 'Nothing is training right now.'}</span></div>
+          <div class="choice ${srcDefault === 'session' ? 'on' : ''}" data-v="session"><b>Watch / Play screen</b><span>${can.session ? 'Real-time, with game audio.' : 'Start something on <a href="#/watch">Watch</a> or <a href="#/play">Play</a> first.'}</span></div>
+        </div>
+        <h2 style="margin-top:12px">2 · Where</h2>
+        ${seg('platform', Object.entries(st.platforms).map(([k, v]) => [k, v.name]), S.platform)}
+        <div class="small muted" id="keyHelp"></div>
+        <label class="field">Server URL<input type="text" id="lvUrl" value="${esc(S.url)}"></label>
+        <label class="field">Stream key<input type="password" id="lvKey" placeholder="${S.has_key ? 'Saved (' + esc(S.key) + '). Paste a new one to replace it.' : 'Paste your stream key'}" autocomplete="off"></label>
+        <div class="tiny">The key is saved on this PC only and never shown in full.${S.has_key ? ' <a href="#" id="forgetKey">Forget saved key</a>' : ''}</div>
+        <h2 style="margin-top:12px">3 · Look</h2>
+        <div class="row wrap"><label class="field">Quality ${seg('quality', [['480p', '480p'], ['720p', '720p'], ['1080p', '1080p']], S.quality)}</label>
+          <label class="field">Frame rate ${seg('fps', [[30, '30'], [60, '60']], S.fps)}</label></div>
+        <label class="field">Title on stream<input type="text" id="lvTitle" value="${esc(S.title)}" placeholder="Defaults to the game's name"></label>
+        <label class="field">Subtitle<input type="text" id="lvSub" value="${esc(S.subtitle)}" placeholder="An AI teaching itself to play"></label>
+        <div class="row wrap small">
+          <label class="check"><input type="checkbox" id="oPanel" ${S.panel ? 'checked' : ''}><div>Stats panel</div></label>
+          <label class="check"><input type="checkbox" id="oChart" ${S.chart ? 'checked' : ''}><div>Learning curve</div></label>
+          <label class="check"><input type="checkbox" id="oThink" ${S.thinking ? 'checked' : ''}><div>"AI is thinking"</div></label>
+          <label class="check"><input type="checkbox" id="oBadge" ${S.badge ? 'checked' : ''}><div>LIVE badge</div></label></div>
+        <div id="lvErr"></div>
+        <div class="row" style="margin-top:6px"><button class="btn" id="lvPreview">Preview</button><span class="spacer"></span>
+          <button class="btn hidden" id="lvStop">■ Stop</button>
+          <button class="btn primary big" id="lvGo" style="background:var(--bad);border-color:var(--bad)">● Go live</button></div>
+        <div class="callout small">Want to save disk space? Turn off "Milestone videos" and "Training timelapse" when you start training. Streaming doesn't need them.</div>
+      </div></div></div>
+    <details class="card" style="margin-top:16px"><summary class="small muted">Stream log</summary><pre class="log" id="lvLog"></pre></details></div>`;
+  const plat = () => segVal(main, 'platform');
+  const showHelp = () => { $('#keyHelp').innerHTML = KEY_HELP[plat()] || ''; };
+  showHelp();
+  $('[data-seg="platform"]').addEventListener('change', () => { $('#lvUrl').value = st.platforms[plat()].url; showHelp(); });
+  $('#lvSrc').onclick = (e) => { const c = e.target.closest('.choice'); if (!c || e.target.closest('a')) return; $$('#lvSrc .choice').forEach(x => x.classList.remove('on')); c.classList.add('on'); };
+  $('#copyObs').onclick = () => { navigator.clipboard?.writeText($('#obsUrl').value); toast('Copied.'); };
+  $('#forgetKey') && ($('#forgetKey').onclick = async (e) => { e.preventDefault(); await api.post('/api/stream/forget_key'); toast('Stream key forgotten.'); route(); });
+  const body = (mode) => ({ mode, source: $('#lvSrc .on')?.dataset.v || 'training', platform: plat(), url: $('#lvUrl').value.trim(),
+    key: $('#lvKey').value.trim(), quality: segVal(main, 'quality'), fps: +segVal(main, 'fps'),
+    title: $('#lvTitle').value, subtitle: $('#lvSub').value, panel: $('#oPanel').checked, chart: $('#oChart').checked,
+    thinking: $('#oThink').checked, badge: $('#oBadge').checked });
+  let showing = false;
+  const showPreview = () => { if (showing) return; showing = true; $('#lvScreen').innerHTML = '<img id="lvImg" alt="">'; stream($('#lvImg'), '/api/stream/preview.mjpg?' + Date.now()); };
+  const start = async (mode) => {
+    try {
+      await api.post('/api/stream/start', body(mode));
+      $('#lvKey').value = '';
+      showPreview(); poll();
+      if (mode === 'server') toast('Connecting… your stream usually appears on the site within 10–30 seconds.', '', 8000);
+    } catch (e) { fail(e); }
+  };
+  $('#lvPreview').onclick = () => start('obs');
+  $('#lvGo').onclick = () => start('server');
+  $('#lvStop').onclick = async () => { await api.post('/api/stream/stop'); showing = false; $('#lvScreen').innerHTML = '<div class="empty">Stopped.</div>'; poll(); };
+  const poll = async () => {
+    const s = await api.get('/api/stream').catch(() => null); if (!s) return; G.stream = s;
+    $('#liveDot').classList.toggle('hidden', !s.live);
+    const onAir = s.live && s.to_server;
+    $('#liveState').innerHTML = s.live ? (onAir ? `<span class="badge red"><i class="pulse"></i>LIVE · ${duration(s.seconds)}</span>` : '<span class="badge">Preview only</span>') : '';
+    $('#lvStop').classList.toggle('hidden', !s.live);
+    $('#lvGo').classList.toggle('hidden', onAir);
+    $('#liveStats').innerHTML = s.live ? `<span>${s.quality} · ${s.frames.toLocaleString()} frames sent</span>` : '';
+    $('#lvErr').innerHTML = s.error ? `<div class="callout bad">${esc(s.error)}</div>` : '';
+    $('#lvLog').textContent = (s.log || []).join('\n') || 'Nothing yet.';
+    if (s.live) showPreview();
+  };
+  await poll();
+  every(2000, poll);
+};
+
+/* ================================================================ SETTINGS */
+pages.settings = async () => {
+  const sys = await api.get('/api/system'); const s = sys.settings;
+  main.innerHTML = `<div class="page" style="max-width:860px">
+    <div class="page-head"><div class="grow"><h1>Settings</h1></div></div>
+    <div class="card"><div class="form-sec"><div class="lbl"><b>Exports folder</b><p>Where exported videos, charts and data are copied.</p></div>
+      <div class="stack"><div class="row"><input type="text" id="sDir" value="${esc(s.exports_dir)}" style="flex:1">
+        <button class="btn" id="sOpen">Open</button></div>
+        <label class="check"><input type="checkbox" id="sCopy" ${s.copy_exports ? 'checked' : ''}><div><b>Copy every export there automatically</b>
+          <span>Exports are always available to download in the app too.</span></div></label></div></div>
+      <div class="form-sec"><div class="lbl"><b>Appearance</b></div>${seg('theme', [['system', 'Match Windows'], ['light', 'Light'], ['dark', 'Dark']], s.theme)}</div>
+      <div class="form-sec"><div class="lbl"><b>This PC</b></div><div class="keys small">
+        <span class="muted">Processor cores</span><span>${sys.cpus}</span>
+        <span class="muted">Graphics card</span><span>${sys.gpu ? esc(sys.gpu) + ' ✔ used for training' : 'No NVIDIA GPU found: training uses the CPU'}</span>
+        <span class="muted">Engine</span><span>${sys.wsl ? 'Linux engine (WSL) on Windows' : 'Native'} · Python ${esc(sys.python)} · v${esc(sys.version)}</span>
+        <span class="muted">Status</span><span>${sys.missing?.length ? `<span class="badge red">Missing: ${esc(sys.missing.join(', '))}</span> Run the installer again.` : '<span class="badge green">Everything installed</span>'}</span></div></div>
+      <div class="row" style="padding-top:16px"><span class="spacer"></span><button class="btn primary" id="sSave">Save settings</button></div></div></div>`;
+  $('#sOpen').onclick = () => api.post('/api/open', { path: $('#sDir').value }).catch(fail);
+  $('[data-seg="theme"]').addEventListener('change', () => applyTheme(segVal(main, 'theme')));
+  $('#sSave').onclick = async () => {
+    await api.post('/api/settings', { exports_dir: $('#sDir').value, copy_exports: $('#sCopy').checked, theme: segVal(main, 'theme') }).catch(fail);
+    toast('Settings saved.');
+  };
+};
+
+/* ---------------------------------------------------------------- theme & boot */
+function applyTheme(t) {
+  const dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  localStorage && (() => { try { localStorage.setItem('gl-theme', t); } catch { } })();
+}
+(async () => {
+  let t = 'system'; try { t = localStorage.getItem('gl-theme') || 'system'; } catch { }
+  applyTheme(t);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme((() => { try { return localStorage.getItem('gl-theme') || 'system'; } catch { return 'system'; } })()));
+  api.get('/api/system').then(s => { G.system = s; applyTheme(s.settings.theme); if (s.missing?.length) toast(`Some parts are missing (${esc(s.missing.join(', '))}). Run the installer again.`, 'bad', 0); }).catch(() => {});
+  await refreshRuns();
+  route();
+})();

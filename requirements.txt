@@ -1,0 +1,11 @@
+stable-retro>=0.9.5
+stable-baselines3>=2.3
+gymnasium>=1.0
+torch>=2.2
+opencv-python-headless>=4.8
+imageio[ffmpeg]>=2.31
+matplotlib>=3.7
+tensorboard>=2.14
+flask>=3.0
+numpy
+pillow

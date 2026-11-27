@@ -1,0 +1,32 @@
+# your data - never commit
+runs/
+games/
+states/
+settings.json
+server.log
+*.state
+# ROMs
+*.sfc
+*.smc
+*.gba
+*.gb
+*.gbc
+*.nes
+*.md
+!README.md
+*.gen
+*.smd
+*.sms
+*.gg
+*.pce
+*.a26
+*.32x
+*.n64
+*.z64
+*.v64
+*.nds
+*.zip
+# python
+__pycache__/
+*.pyc
+.venv/
