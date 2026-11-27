@@ -262,9 +262,9 @@ def build_env(cfg: dict, rank: int = 0, log_path: str | None = None, step_offset
     env = make_base_env(cfg["game"], cfg.get("state"))
     from . import games, recipes
     game_dir = games.CUSTOM_DIR / cfg["game"] if games.is_custom(cfg["game"]) else None
-    env = recipes.wrap(env, game_dir)
+    env = recipes.wrap(env, cfg["game"], game_dir)
     env = FrameTap(env)
-    env = ButtonCombos(env, allow_start=cfg["allow_start"], combos=recipes.combos(game_dir))
+    env = ButtonCombos(env, allow_start=cfg["allow_start"], combos=recipes.combos(cfg["game"], game_dir))
     env = FrameSkip(env, n=cfg.get("frame_skip", 4))
     mode = cfg["reward"]
     if mode in ("game", "both"):

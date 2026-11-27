@@ -26,14 +26,37 @@ def recipe_name(game_dir: Path) -> str | None:
         return None
 
 
-def combos(game_dir: Path | None) -> list[list[str]] | None:
-    """The controls the AI chooses from, when a game defines its own (e.g. Mario Kart: always on the gas)."""
+# Games stable-retro already supports, but whose built-in reward teaches the wrong thing.
+OVERRIDES = {
+    # stock data rewards score only and ends at game over; score barely moves in SMW
+    "SuperMarioWorld-Snes-v0": {
+        "recipe": "mario_world_progress",
+        "combos": [[], ["RIGHT"], ["RIGHT", "Y"], ["RIGHT", "B"], ["RIGHT", "Y", "B"], ["RIGHT", "A"],
+                   ["RIGHT", "Y", "A"], ["LEFT"], ["LEFT", "B"], ["B"], ["DOWN"]],
+    },
+}
+
+
+def _scenario(game_dir: Path | None) -> dict:
     if not game_dir:
-        return None
+        return {}
     try:
-        return json.loads((game_dir / "scenario.json").read_text()).get("game_learner_combos")
+        return json.loads((game_dir / "scenario.json").read_text())
     except (OSError, json.JSONDecodeError):
-        return None
+        return {}
+
+
+def combos(game: str, game_dir: Path | None) -> list[list[str]] | None:
+    """The controls the AI chooses from, when a game defines its own (e.g. Mario Kart: always on the gas)."""
+    if game in OVERRIDES:
+        return OVERRIDES[game].get("combos")
+    return _scenario(game_dir).get("game_learner_combos")
+
+
+def recipe_for(game: str, game_dir: Path | None) -> str | None:
+    if game in OVERRIDES:
+        return OVERRIDES[game].get("recipe")
+    return _scenario(game_dir).get("game_learner_recipe")
 
 
 # ------------------------------------------------------------------ recipes
@@ -157,13 +180,63 @@ class PokemonProgress(gym.Wrapper):
         return obs, r, term, trunc, info
 
 
-RECIPES = {"mario_kart_laps": MarioKartLaps, "pokemon_progress": PokemonProgress}
+class MarioWorldProgress(gym.Wrapper):
+    """Super Mario World: get further through the level, and finish it fast.
+
+    + 1 for every 16 pixels (one tile) further right than the furthest point this attempt
+    + 50 for reaching the goal, plus 0.5 for every second left on the level timer
+    - a small cost every frame, so standing around never pays
+    - 25 for dying (the attempt ends there)
+    The attempt also ends 15 seconds after the last new progress.
+    """
+
+    TIME_COST = 0.002          # per frame
+    PATIENCE = 15 * 60         # frames
+
+    def _mem(self, addr, kind="|u1"):
+        return int(self.env.unwrapped.data.memory.extract(addr, kind))
+
+    def _x(self):
+        return self._mem(0x7E0094, "<u2")          # Mario's X position in the level
+
+    def reset(self, **kw):
+        obs, info = self.env.reset(**kw)
+        self.best = self._x()
+        self.since_best = 0
+        self.done_flag = False
+        return obs, info
+
+    def step(self, action):
+        obs, _, term, trunc, info = self.env.step(action)
+        r = -self.TIME_COST
+        x = self._x()
+        if x > self.best + 15:                     # ignore tiny wobbles
+            r += (x - self.best) / 16.0
+            self.best = x
+            self.since_best = 0
+        else:
+            self.since_best += 1
+        if self._mem(0x7E0071) == 0x09:            # death animation
+            r -= 25.0
+            term = True
+        elif self._mem(0x7E1493) and not self.done_flag:   # goal reached (end-of-level timer runs)
+            self.done_flag = True
+            seconds_left = self._mem(0x7E0F31) * 100 + self._mem(0x7E0F32) * 10 + self._mem(0x7E0F33)
+            r += 50.0 + 0.5 * seconds_left
+            term = True
+        elif self.since_best >= self.PATIENCE:
+            trunc = True
+        info = dict(info, progress=self.best)
+        return obs, r, term, trunc, info
 
 
-def wrap(env, game_dir: Path | None):
+RECIPES = {"mario_kart_laps": MarioKartLaps, "pokemon_progress": PokemonProgress,
+           "mario_world_progress": MarioWorldProgress}
+
+
+def wrap(env, game: str, game_dir: Path | None):
     """Apply the game's recipe, if it has one."""
-    name = recipe_name(game_dir) if game_dir else None
-    cls = RECIPES.get(name or "")
+    cls = RECIPES.get(recipe_for(game, game_dir) or "")
     return cls(env) if cls else env
 
 

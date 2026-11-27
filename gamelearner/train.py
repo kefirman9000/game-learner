@@ -230,7 +230,7 @@ def _study_recordings(run: Path, cfg: dict, model):
         return
     buttons = _json.loads(metas[0].read_text())["buttons"]
     from . import games, recipes
-    combos = recipes.combos(games.CUSTOM_DIR / cfg["game"] if games.is_custom(cfg["game"]) else None) \
+    combos = recipes.combos(cfg["game"], games.CUSTOM_DIR / cfg["game"] if games.is_custom(cfg["game"]) else None) \
         or button_combos(buttons, cfg["allow_start"])
     write_status(run, state="studying")
 

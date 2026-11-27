@@ -148,7 +148,7 @@ def _adopted(game: str) -> bool:
 def has_score_reward(game: str) -> bool:
     """True if the game's integration defines a reward (usually score)."""
     from . import recipes
-    if is_custom(game) and recipes.recipe_name(CUSTOM_DIR / game):
+    if recipes.recipe_for(game, CUSTOM_DIR / game if is_custom(game) else None):
         return True
     r = retro()
     path = r.data.get_file_path(game, "scenario.json", all_integrations(r))
