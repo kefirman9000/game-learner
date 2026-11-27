@@ -650,7 +650,8 @@ def api_watch():
     b = request.json or {}
     run = run_path(b["run"])
     rotation.stop()  # you took over the Watch screen
-    s = sessions.replace(WatchSession(run, b.get("model", "best"), bool(b.get("deterministic")),
+    det = b.get("deterministic")
+    s = sessions.replace(WatchSession(run, b.get("model", "best"), det if det == "mostly" else bool(det),
                                       float(b.get("speed", 1))))
     return jsonify(s.status())
 

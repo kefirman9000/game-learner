@@ -717,40 +717,59 @@ pages.watch = async (runName) => {
   await refreshRuns();
   const runs = G.runs.filter(r => !r.human);
   if (!runs.length) { main.innerHTML = `<div class="page"><h1>Watch the AI</h1><div class="callout" style="margin-top:16px">Train a game first.</div></div>`; return; }
-  runName = runName || (runs.find(r => r.clips) || runs[0]).name;
-  const models = await api.get(`/api/runs/${runName}/models`).catch(() => []);
-  const mLabel = (m) => m.startsWith('step_') ? `After ${human(+m.slice(5))} steps` : ({ smartest: 'Smartest: everything learned so far', best: 'Best milestone score', final: 'Final', latest: 'Latest (plays like in training)' }[m] || m);
-  const ordered = (models.includes('latest') ? ['smartest'] : []).concat(['best', 'latest', 'final'].filter(m => models.includes(m)))
-    .concat(models.filter(m => m.startsWith('step_')).reverse());
+  runName = runName || (runs.find(r => isActive(r.state)) || runs.find(r => r.clips) || runs[0]).name;
+  const [models, st0] = await Promise.all([api.get(`/api/runs/${runName}/models`).catch(() => []), api.get('/api/stream').catch(() => null)]);
+  // what to play with: [value, label, how it plays]
+  const steps = models.filter(m => m.startsWith('step_')).reverse();
+  const choices = [];
+  if (models.includes('latest') || models.includes('final')) choices.push(['smartest', 'Its best right now', 'The newest brain, playing to win. Keeps updating while it trains.']);
+  if (models.includes('best')) choices.push(['best', 'Its best-scoring moment', 'The version that scored highest at a milestone, playing to win.']);
+  if (models.includes('latest') || models.includes('final')) choices.push(['training', 'As it plays in training', 'The newest brain, including the random experimenting it does while learning.']);
+  const back = steps.map(m => [m, `After ${human(+m.slice(5))} steps`, 'How it played back then, playing to win. Compare to see how far it has come.']);
+  const all = choices.concat(back);
+  const opt = ([v, l]) => `<option value="${v}">${esc(l)}</option>`;
+  const platName = st0 ? (st0.platforms[st0.settings.platform]?.name || 'stream') : 'stream';
   main.innerHTML = `<div class="page">
-    <div class="page-head"><div class="grow"><h1>Watch the AI play</h1><p>Load any saved version of its brain and watch it live. Hit record to keep a clip.</p></div>${runPicker(runs, runName, 'watch')}</div>
-    ${ordered.length ? '' : '<div class="callout warn" style="margin-bottom:14px">No saved brain yet. One is saved at the first milestone.</div>'}
-    <div class="card" style="margin-bottom:16px"><div class="row wrap">
-      <label class="field">Which brain <select id="wModel">${ordered.map(m => `<option value="${m}">${mLabel(m)}</option>`).join('')}</select></label>
+    <div class="page-head"><div class="grow"><h1>Watch the AI play</h1><p>Watch it live, record clips, or put it on stream.</p></div>${runPicker(runs, runName, 'watch')}</div>
+    ${all.length ? '' : '<div class="callout warn" style="margin-bottom:14px">No saved brain yet. One is saved as soon as training starts.</div>'}
+    <div class="card" style="margin-bottom:16px"><div class="row wrap" style="align-items:flex-end">
+      <label class="field" style="min-width:260px">Play with <select id="wModel">${choices.map(opt).join('')}${back.length ? `<optgroup label="Go back in time">${back.map(opt).join('')}</optgroup>` : ''}</select></label>
       <label class="field">Speed ${seg('speed', [[0.5, '½×'], [1, '1×'], [2, '2×'], [4, '4×']], 1)}</label>
-      <label class="check" style="margin-top:16px" id="wDetRow"><input type="checkbox" id="wDet"><div><b>Always pick its top choice</b><span>Off = plays like it does in training</span></div></label>
       <span class="spacer"></span>
-      <button class="btn primary big" id="wStart" ${ordered.length ? '' : 'disabled'}>▶ Start</button>
-      <button class="btn big hidden" id="wStop">■ Stop</button></div></div>
-    <div class="stage"><div class="screen" id="wScreen"><div class="empty">Press Start to watch.</div></div>
+      <button class="btn primary big" id="wStart" ${all.length ? '' : 'disabled'}>▶ Watch</button>
+      <button class="btn big hidden" id="wStop">■ Stop</button></div>
+      <div class="tiny muted" id="wHow" style="margin-top:6px"></div></div>
+    <div class="stage"><div class="screen" id="wScreen"><div class="empty">Press Watch to start.</div></div>
       <div class="stack"><div class="card"><h2>Now</h2><div class="keys" id="wNow"><span class="muted">–</span></div></div>
         <div class="card"><h2>AI is thinking</h2><div class="think" id="wThink"><span class="muted small">Its top choices and how sure it is.</span></div></div>
-        <div class="card"><div class="row wrap"><button class="btn" id="wRec" disabled><i class="rec-dot"></i>Record</button>${soundButton()}
-          <a class="btn" href="#/live">Go live…</a></div>
-          <p class="tiny" id="wRecInfo">Recordings (with game audio) go to this run's Recordings page. Sound plays at 1× speed only.</p></div></div></div></div>`;
+        <div class="card"><div class="row wrap"><button class="btn" id="wRec" disabled><i class="rec-dot"></i>Record a clip</button>${soundButton()}</div>
+          <p class="tiny">Clips (with game audio) go to this run's Recordings page. Sound plays at 1× speed only.</p></div>
+        <div class="card"><h2>Stream this</h2>
+          <div class="small" id="wLiveState" style="margin:-4px 0 10px"></div>
+          <button class="btn primary big" id="wGoLive" style="width:100%;background:var(--bad);border-color:var(--bad)">● Go live on ${esc(platName)}</button>
+          <button class="btn big hidden" id="wEndLive" style="width:100%">■ End stream</button>
+          <div class="tiny" style="margin-top:8px"><a href="#/live">Stream settings, overlay, take turns…</a></div></div></div></div></div>`;
   hookSoundButton();
   hookPicker('watch');
+  const how = () => { const c = all.find(c => c[0] === $('#wModel').value); $('#wHow').textContent = c ? c[2] : ''; };
+  if ($('#wModel')) { $('#wModel').onchange = () => { how(); if (live) start(); }; how(); }
   let live = false;
+  const body = () => {
+    const v = $('#wModel').value;
+    return v === 'training' ? { model: 'latest', deterministic: false }
+      : v === 'smartest' ? { model: 'smartest' } : { model: v, deterministic: 'mostly' };
+  };
+  const label = (m) => m === 'smartest' ? 'Its best right now' : m === 'best' ? 'Best-scoring moment' : m && m.startsWith('step_') ? `After ${human(+m.slice(5))} steps` : m === 'latest' ? 'As in training' : (m || '');
   const poll = async () => {
     const s = await api.get('/api/session').catch(() => null);
     if (!s || s.kind !== 'watch') return;
     if (s.error) { fail(s.error); stop(); return; }
     const i = s.info || {};
-    $('#wNow').innerHTML = `<span>Attempt</span><b>${i.attempt ?? '–'}</b><span>Score</span><b class="mono">${fmt(i.score)}</b>
-      ${i.screens != null ? `<span>New screens</span><b>${i.screens}</b>` : ''}<span>Pressing</span><b>${esc(i.action || i.status || '–')}</b><span>Brain</span><b>${esc(mLabel(i.model || ''))}</b>`;
+    $('#wNow').innerHTML = `${i.level ? `<span>Level</span><b>${esc(i.level)}</b>` : ''}<span>Attempt</span><b>${i.attempt ?? '–'}</b><span>Score</span><b class="mono">${fmt(i.score)}</b>
+      ${i.screens != null ? `<span>New screens</span><b>${i.screens}</b>` : ''}<span>Pressing</span><b>${esc(i.action || i.status || '–')}</b><span>Playing with</span><b>${esc(label(i.model))}</b>`;
     if (i.probs) $('#wThink').innerHTML = i.probs.map(([n, p]) => `<div class="r"><span>${esc(n)}</span><div class="bar"><i style="width:${(p * 100).toFixed(1)}%"></i></div><span class="mono tiny">${Math.round(p * 100)}%</span></div>`).join('');
     $('#wRec').classList.toggle('recording', s.recording);
-    $('#wRec').innerHTML = s.recording ? `<i class="rec-dot"></i>Stop recording (${s.recorded_seconds}s)` : '<i class="rec-dot"></i>Record';
+    $('#wRec').innerHTML = s.recording ? `<i class="rec-dot"></i>Stop recording (${s.recorded_seconds}s)` : '<i class="rec-dot"></i>Record a clip';
   };
   const stop = async () => {
     const r = await api.post('/api/session/stop').catch(() => ({}));
@@ -758,25 +777,51 @@ pages.watch = async (runName) => {
     live = false; sound.stop(); $('#wScreen').innerHTML = '<div class="empty">Stopped.</div>';
     $('#wStart').classList.remove('hidden'); $('#wStop').classList.add('hidden'); $('#wRec').disabled = true;
   };
-  $('#wStart').onclick = async () => {
+  const start = async () => {
     try {
-      await api.post('/api/session/watch', { run: runName, model: $('#wModel').value, deterministic: $('#wDet').checked, speed: +segVal(main, 'speed') });
+      await api.post('/api/session/watch', { run: runName, ...body(), speed: +segVal(main, 'speed') });
+      if (!live) { $('#wScreen').innerHTML = '<img id="wImg" alt="">'; stream($('#wImg'), '/api/session/stream.mjpg?' + Date.now()); sound.start(); }
       live = true;
-      $('#wScreen').innerHTML = '<img id="wImg" alt="">'; stream($('#wImg'), '/api/session/stream.mjpg?' + Date.now());
-      sound.start();
       $('#wStart').classList.add('hidden'); $('#wStop').classList.remove('hidden'); $('#wRec').disabled = false;
     } catch (e) { fail(e); }
   };
+  $('#wStart').onclick = start;
   $('#wStop').onclick = stop;
-  const detRow = () => $('#wDetRow').classList.toggle('hidden', $('#wModel').value === 'smartest');
-  $('#wModel') && ($('#wModel').onchange = detRow); $('#wModel') && detRow();
   $('[data-seg="speed"]').addEventListener('change', () => live && api.post('/api/session/control', { speed: +segVal(main, 'speed') }));
   $('#wRec').onclick = async () => {
     const s = await api.get('/api/session');
     const r = await api.post('/api/session/control', { record: !s.recording }).catch(fail);
     if (r && r.saved) toast(`Clip saved. <a href="#/recordings/${r.run}">Open recordings</a>`);
   };
+
+  // ---- streaming, right here: uses the saved stream settings (Go live page) and follows this screen
+  const streamState = async () => {
+    const t = await api.get('/api/stream').catch(() => null); if (!t) return;
+    G.stream = t;
+    const onAir = t.live && t.to_server;
+    $('#liveDot').classList.toggle('hidden', !onAir);
+    $('#wGoLive').classList.toggle('hidden', onAir); $('#wEndLive').classList.toggle('hidden', !onAir);
+    const ready = t.settings.has_key || t.settings.platform === 'custom';
+    $('#wGoLive').textContent = ready ? `● Go live on ${t.platforms[t.settings.platform]?.name || 'stream'}` : 'Set up streaming…';
+    $('#wLiveState').innerHTML = onAir ? (t.source === 'session' ? `<span class="badge red"><i class="pulse"></i>LIVE · ${duration(t.seconds)}</span> Viewers see this screen. Change what it plays with and the stream follows.`
+        : `<span class="badge red"><i class="pulse"></i>LIVE</span> You're streaming the AI learning. <a href="#" id="wSwitch">Show this screen instead</a>`)
+      : t.error ? `<span style="color:var(--bad)">${esc(t.error)}</span>` : 'Puts what you see here on stream, with the stats overlay and game sound.';
+    $('#wSwitch') && ($('#wSwitch').onclick = async (e) => { e.preventDefault(); if (!live) await start(); await api.post('/api/stream/source', { source: 'session' }).catch(fail); streamState(); });
+  };
+  $('#wGoLive').onclick = async () => {
+    const t = await api.get('/api/stream').catch(() => null);
+    if (t && !(t.settings.has_key || t.settings.platform === 'custom')) return go('live');
+    if (!live) await start();
+    if (!live) return;
+    try {
+      await api.post('/api/stream/start', { mode: 'server', source: 'session' });
+      toast('Connecting… your stream usually appears within 10–30 seconds.', '', 8000);
+    } catch (e) { fail(e); }
+    streamState();
+  };
+  $('#wEndLive').onclick = async () => { await api.post('/api/stream/stop').catch(fail); toast('Stream ended.'); streamState(); };
   every(500, () => live && poll());
+  every(2000, streamState); streamState();
   G.cleanup.push(() => { sound.stop(); if (live && !keepSession()) api.post('/api/session/stop'); });
 };
 
