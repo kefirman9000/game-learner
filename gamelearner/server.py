@@ -853,4 +853,13 @@ def serve(port=8765, open_browser=True):
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     import logging
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    import socket
+    for _ in range(40):  # after an update-restart the old socket can take a moment to let go
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("127.0.0.1", port))
+                break
+            except OSError:
+                time.sleep(0.25)
     app.run(host="127.0.0.1", port=port, threaded=True, debug=False, use_reloader=False)

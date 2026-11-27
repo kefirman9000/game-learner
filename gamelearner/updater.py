@@ -163,6 +163,10 @@ def restart_server(delay=1.0):
     def go():
         time.sleep(delay)
         os.chdir(str(APP))
-        os.execv(sys.executable, [sys.executable, str(APP / "learner.py"), "gui", "--no-browser"])
+        args = sys.argv[1:] if len(sys.argv) > 1 and sys.argv[1] == "gui" else ["gui", "--no-browser"]
+        # Flask marks its listening socket inheritable; close everything but stdio so the
+        # new process can bind the port again.
+        os.closerange(3, 65536)
+        os.execv(sys.executable, [sys.executable, str(APP / "learner.py"), *args])
     import threading
     threading.Thread(target=go, daemon=True).start()

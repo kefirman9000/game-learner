@@ -26,8 +26,15 @@ The installer creates a small private Linux environment just for Game Learner,
 using WSL2, which is built into Windows. You never have to touch it, and it
 doesn't affect any other Linux you might have installed.
 
-**To update:** download the new version and run `Install Game Learner.bat`
-again. Your games, runs and recordings are kept.
+**To update:** when a new version is on GitHub, an **Update available** button
+appears in the sidebar. Click it, then **Update now** in Settings. The app
+downloads the newest code from
+[github.com/kefirman9000/game-learner](https://github.com/kefirman9000/game-learner),
+installs it and restarts in a few seconds. Your games, runs, recordings and
+settings are kept, and training that's running keeps going. If the new version
+fails to start, the previous one is restored automatically. (Running
+`Install Game Learner.bat` from a fresh download also works, and repairs the
+install.)
 
 **Requirements:** Windows 10 version 2004+ or Windows 11, a 64-bit PC with
 virtualization enabled in the BIOS (it usually is), 8 GB RAM or more, and about
