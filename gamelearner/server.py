@@ -307,6 +307,7 @@ def api_games():
             "title": pretty_title(g), "demo_seconds": demos.summary(g)["seconds"],
             "whole_game_levels": len(campaign.levels_for(g)) if recipes.campaign_for(g, games.CUSTOM_DIR / g if games.is_custom(g) else None) else 0,
             "has_recipe": bool(recipes.recipe_for(g, games.CUSTOM_DIR / g if games.is_custom(g) else None)),
+            "races_ghost": bool(recipes.pace_unit(g, games.CUSTOM_DIR / g if games.is_custom(g) else None)),
         })
     return jsonify(out)
 
@@ -498,6 +499,7 @@ def api_train():
         cfg["campaign"] = levels
     cfg["learn_from_demos"] = bool(body.get("learn_from_demos")) and demos.summary(cfg["game"])["seconds"] > 0
     cfg["practice_hard_parts"] = bool(body.get("practice_hard_parts", True))
+    cfg["race_ghost"] = bool(body.get("race_ghost", True))
     cfg["brain"] = body.get("brain") or ("large" if whole_game else "standard")
     run = new_run(cfg["game"], cfg, body.get("name") or None)
     start_training_process(run)

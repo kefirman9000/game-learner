@@ -83,6 +83,7 @@ class MarioKartLaps(gym.Wrapper):
     """
 
     FIRST_LAP, FINISHED = 128, 133        # lap counter: 127 before the start line, 128 = lap 1 ...
+    PACE_UNIT = 1                         # race the ghost at every track checkpoint
     TIME_COST = 0.002                     # per frame (60 per second)
     PATIENCE = 20 * 60                    # frames without a new best checkpoint
 
@@ -154,7 +155,7 @@ class PokemonProgress(gym.Wrapper):
     + 0.05 for every map tile stepped on for the first time this attempt, + 2 for each new area
     + 1 per party level gained, + 3 per new Pokedex entry caught, + 30 per gym badge
     + 2 per story event (the game's event flags: Oak's parcel, the Pokedex, beaten trainers...)
-    - 5 for blacking out (whole party fainted)
+    - 1 each time one of its Pokemon faints, - 5 for blacking out (whole party fainted)
     The attempt ends if nothing new is reached for 3 minutes.
     """
 
@@ -166,13 +167,15 @@ class PokemonProgress(gym.Wrapper):
         v = d.lookup_value
         n = min(6, int(v("party_count")))
         levels = sum(int(v(f"party{i}_level")) for i in range(1, n + 1))
-        hp = sum(int(v(f"party{i}_current_hp")) for i in range(1, n + 1))
+        hps = [int(v(f"party{i}_current_hp")) for i in range(1, n + 1)]
+        hp = sum(hps)
+        fainted = sum(1 for h in hps if h == 0)
         owned = sum(bin(int(v(f"owned_{i}"))).count("1") for i in range(19))
         mem = d.memory
         events = sum(bin(int(mem.extract(a, "|u1"))).count("1") for a in range(0xD747, 0xD887))
         return {"map": int(v("current_map")), "x": int(v("player_x")), "y": int(v("player_y")),
                 "badges": bin(int(v("badges"))).count("1"), "levels": levels, "hp": hp, "party": n,
-                "owned": owned, "events": events}
+                "owned": owned, "events": events, "fainted": fainted}
 
     def reset(self, **kw):
         obs, info = self.env.reset(**kw)
@@ -198,6 +201,8 @@ class PokemonProgress(gym.Wrapper):
             r += max(0, s["events"] - p["events"]) * 2.0
             if p["hp"] > 0 and s["hp"] == 0 and s["party"]:
                 r -= 5.0
+            if s["party"] == p["party"]:
+                r -= max(0, s["fainted"] - p["fainted"]) * 1.0
             tile = (s["map"], s["x"], s["y"])
             if tile not in self.tiles:
                 self.tiles.add(tile)
@@ -223,11 +228,13 @@ class MarioWorldProgress(gym.Wrapper):
     + 50 for reaching the goal, plus 0.5 for every second left on the level timer
     - a small cost every frame, so standing around never pays
     - 25 for dying (the attempt ends there)
+    - 5 for getting hit (losing a power-up), + 5 for grabbing a mushroom, flower or feather
     The attempt also ends 15 seconds after the last new progress.
     """
 
     TIME_COST = 0.002          # per frame
     PATIENCE = 15 * 60         # frames
+    PACE_UNIT = 128            # race the ghost every 128 pixels (8 tiles)
 
     def _mem(self, addr, kind="|u1"):
         return int(self.env.unwrapped.data.memory.extract(addr, kind))
@@ -240,6 +247,7 @@ class MarioWorldProgress(gym.Wrapper):
         self.best = self._x()
         self.since_best = 0
         self.done_flag = False
+        self.powerup = self._mem(0x7E0019)        # 0 small, 1 big, 2 cape, 3 fire
         return obs, info
 
     def step(self, action):
@@ -252,6 +260,10 @@ class MarioWorldProgress(gym.Wrapper):
             self.since_best = 0
         else:
             self.since_best += 1
+        pw = self._mem(0x7E0019)
+        if pw != self.powerup:
+            r += -5.0 if pw == 0 else 5.0   # a hit always drops Mario to small; anything else is a pick-up
+            self.powerup = pw
         if self._mem(0x7E0071) == 0x09:            # death animation
             r -= 25.0
             term = True
@@ -275,6 +287,12 @@ def wrap(env, game: str, game_dir: Path | None):
     """Apply the game's recipe, if it has one."""
     cls = RECIPES.get(recipe_for(game, game_dir) or "")
     return cls(env) if cls else env
+
+
+def pace_unit(game: str, game_dir: Path | None) -> int | None:
+    """How often the game races its own ghost (see pace.py); None if it doesn't."""
+    cls = RECIPES.get(recipe_for(game, game_dir) or "")
+    return getattr(cls, "PACE_UNIT", None) if cls else None
 
 
 # ------------------------------------------------------------------ installing bundled games

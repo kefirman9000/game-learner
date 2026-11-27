@@ -42,6 +42,7 @@ class Checkpoints(gym.Wrapper):
         cps = self.saved.get(self.level, [])
         self.from_checkpoint = bool(cps) and random.random() < SHARE
         start = getattr(raw, "_gl_level_state", None) or self.origin
+        raw._gl_from_checkpoint = self.from_checkpoint
         if self.from_checkpoint:
             _, blob = cps[-1] if random.random() < 0.6 else random.choice(cps)
             raw.initial_state = zlib.decompress(blob)
