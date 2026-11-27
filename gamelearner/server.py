@@ -20,7 +20,7 @@ import numpy as np
 
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
-from . import broadcast, exporter, games, media
+from . import broadcast, exporter, games, media, updater
 from .play import _resolve_button
 from .sessions import PlaySession, SessionManager, WatchSession
 from .train import RUNS_DIR, list_runs, make_config, new_run
@@ -232,6 +232,7 @@ def on_user_error(e):  # friendly messages from our helpers
 def api_system():
     info = dict(system_info())
     info["settings"] = load_settings()
+    info["installed_version"] = updater.installed()
     info["training"] = any_training()
     return jsonify(info)
 
@@ -589,7 +590,7 @@ def api_job(jid):
     if not j:
         abort(404)
     out = {k: v for k, v in j.items() if k != "path"}
-    if j.get("state") == "done":
+    if j.get("state") == "done" and j.get("file") and j.get("run"):
         out["url"] = f"/api/runs/{j['run']}/file/exports/{j['file']}"
     return jsonify(out)
 
@@ -696,6 +697,35 @@ def api_stream():
                 idle += 1 if not (s and s.running) else 0
             time.sleep(1 / 40)
     return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame")
+
+
+# ------------------------------------------------------------------ updates
+
+@app.get("/api/update")
+def api_update_check():
+    return jsonify(updater.check(force=request.args.get("force") == "1"))
+
+
+@app.post("/api/update")
+def api_update_apply():
+    if any(j.get("kind") == "update" and j.get("state") == "working" for j in jobs.values()):
+        abort(409, "An update is already running.")
+    jid = uuid.uuid4().hex[:10]
+    job = jobs[jid] = {"id": jid, "kind": "update", "state": "working", "log": [], "started": time.time()}
+
+    def work():
+        try:
+            job["version"] = updater.apply(log=job["log"].append)
+            job["state"] = "done"
+            job["log"].append("Restarting the app...")
+            sessions.stop()
+            broadcaster.stop()
+            updater.restart_server(1.5)
+        except Exception as e:
+            traceback.print_exc()
+            job.update(state="error", error=str(e))
+    threading.Thread(target=work, daemon=True).start()
+    return jsonify(job)
 
 
 # ------------------------------------------------------------------ game audio in the app

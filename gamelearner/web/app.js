@@ -926,6 +926,46 @@ pages.live = async () => {
   every(2000, poll);
 };
 
+/* ================================================================ UPDATES */
+async function checkUpdates(force = false) {
+  try {
+    const u = await api.get('/api/update' + (force ? '?force=1' : ''));
+    G.update = u;
+    $('#updNav').classList.toggle('hidden', !u.available);
+    return u;
+  } catch (e) { return { error: e.message }; }
+}
+function updateCard(u) {
+  const short = (s) => s ? s.slice(0, 7) : '';
+  const when = (d) => d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+  if (!u) return '<span class="muted small">Checking…</span>';
+  if (u.error) return `<div class="callout warn">${esc(u.error)}</div>`;
+  const cur = u.current ? `${short(u.current)} · ${when(u.current_date)}` : 'Installed from a download (version unknown)';
+  return `<div class="keys small"><span class="muted">Installed</span><span>${esc(cur)}</span>
+      <span class="muted">Newest on GitHub</span><span>${esc(short(u.latest))} · ${esc(when(u.latest_date))} · ${esc(u.latest_message || '')}</span></div>
+    ${u.available ? `<div class="callout" style="margin-top:10px"><b>An update is available${u.behind ? ` (${u.behind} change${u.behind > 1 ? 's' : ''})` : ''}.</b>
+      ${u.changes?.length ? `<ul style="margin:6px 0 0;padding-left:18px">${u.changes.map(c => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}</div>`
+      : '<div class="small" style="margin-top:10px;color:var(--good)">✔ You have the latest version.</div>'}`;
+}
+async function runUpdate() {
+  const box = modal({ title: 'Updating Game Learner', body: `<p class="muted small">Your games, training runs, recordings and settings are kept.
+    Training that's running right now keeps going.</p><pre class="log" id="updLog">Starting…</pre>` });
+  try {
+    let j = await api.post('/api/update');
+    while (j.state === 'working') {
+      await new Promise(r => setTimeout(r, 700)); j = await api.get(`/api/jobs/${j.id}`);
+      $('#updLog') && ($('#updLog').textContent = (j.log || []).join('\n'));
+    }
+    if (j.state === 'error') throw new Error(j.error);
+    $('#updLog').textContent = (j.log || []).join('\n') + '\nWaiting for the app to come back…';
+    await new Promise(r => setTimeout(r, 2500));
+    for (let i = 0; i < 60; i++) {
+      try { await api.get('/api/system'); location.reload(); return; } catch { await new Promise(r => setTimeout(r, 1000)); }
+    }
+    throw new Error("The app didn't come back after updating. Close the window and open Game Learner again.");
+  } catch (e) { box.close(); fail(e); }
+}
+
 /* ================================================================ SETTINGS */
 pages.settings = async () => {
   const sys = await api.get('/api/system'); const s = sys.settings;
@@ -936,6 +976,10 @@ pages.settings = async () => {
         <button class="btn" id="sOpen">Open</button></div>
         <label class="check"><input type="checkbox" id="sCopy" ${s.copy_exports ? 'checked' : ''}><div><b>Copy every export there automatically</b>
           <span>Exports are always available to download in the app too.</span></div></label></div></div>
+      <div class="form-sec"><div class="lbl"><b>Updates</b><p>From github.com/kefirman9000/game-learner</p></div>
+        <div class="stack"><div id="updBox">${updateCard(G.update)}</div>
+          <div class="row"><button class="btn" id="updCheck">Check for updates</button>
+          <button class="btn primary" id="updGo">Update now</button></div></div></div>
       <div class="form-sec"><div class="lbl"><b>Appearance</b></div>${seg('theme', [['system', 'Match Windows'], ['light', 'Light'], ['dark', 'Dark']], s.theme)}</div>
       <div class="form-sec"><div class="lbl"><b>This PC</b></div><div class="keys small">
         <span class="muted">Processor cores</span><span>${sys.cpus}</span>
@@ -944,6 +988,10 @@ pages.settings = async () => {
         <span class="muted">Status</span><span>${sys.missing?.length ? `<span class="badge red">Missing: ${esc(sys.missing.join(', '))}</span> Run the installer again.` : '<span class="badge green">Everything installed</span>'}</span></div></div>
       <div class="row" style="padding-top:16px"><span class="spacer"></span><button class="btn primary" id="sSave">Save settings</button></div></div></div>`;
   $('#sOpen').onclick = () => api.post('/api/open', { path: $('#sDir').value }).catch(fail);
+  const drawUpd = (u) => { $('#updBox').innerHTML = updateCard(u); $('#updGo').classList.toggle('hidden', !(u && (u.available || !u.current) && !u.error)); };
+  drawUpd(G.update); checkUpdates(true).then(drawUpd);
+  $('#updCheck').onclick = async () => { $('#updBox').innerHTML = updateCard(null); drawUpd(await checkUpdates(true)); };
+  $('#updGo').onclick = runUpdate;
   $('[data-seg="theme"]').addEventListener('change', () => applyTheme(segVal(main, 'theme')));
   $('#sSave').onclick = async () => {
     await api.post('/api/settings', { exports_dir: $('#sDir').value, copy_exports: $('#sCopy').checked, theme: segVal(main, 'theme') }).catch(fail);
@@ -964,4 +1012,5 @@ function applyTheme(t) {
   api.get('/api/system').then(s => { G.system = s; applyTheme(s.settings.theme); if (s.missing?.length) toast(`Some parts are missing (${esc(s.missing.join(', '))}). Run the installer again.`, 'bad', 0); }).catch(() => {});
   await refreshRuns();
   route();
+  checkUpdates().then(u => { if (u && u.available && !u.error) toast(`A new version of Game Learner is available. <a href="#/settings">Update</a>`, '', 10000); });
 })();
