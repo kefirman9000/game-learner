@@ -712,6 +712,69 @@ function exportDialog(kind, runName, run, models) {
   modal({ title: `Export: ${D[0]}`, body: D[1], actions: [{ label: 'Cancel' }, { label: 'Export', kind: 'primary', run: (m) => { runExport(runName, D[2](m)); } }] });
 }
 
+/* ================================================================ SAVED AIs */
+pages.manage = async () => {
+  const runs = await api.get('/api/manage');
+  const mb = (b) => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(b >= 1e8 ? 0 : 1) + ' MB';
+  const when = (t) => new Date(t * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const brainName = (m) => m.startsWith('step_') ? `After ${human(+m.slice(5))} steps` : ({ best: 'Best-scoring moment', latest: 'Newest', final: 'When training stopped' }[m] || m);
+  const total = runs.reduce((a, r) => a + r.size, 0);
+  main.innerHTML = `<div class="page">
+    <div class="page-head"><div class="grow"><h1>Saved AIs</h1><p>Every training run and the brains it saved. Rename, open, or select and delete to free up space. ${runs.length} runs · ${mb(total)} in total.</p></div></div>
+    ${runs.length ? `<div class="card">
+      <div class="row" style="margin-bottom:10px"><label class="check"><input type="checkbox" id="mAll"><div>Select all</div></label><span class="spacer"></span>
+        <span class="small muted" id="mSel"></span><button class="btn danger" id="mDel" disabled>Delete selected</button></div>
+      <div class="stack" id="mList">${runs.map(r => `
+        <div class="card" style="padding:10px 12px" data-run="${esc(r.name)}">
+          <div class="row wrap">
+            <input type="checkbox" class="mPick" value="${esc(r.name)}" ${isActive(r.state) ? 'disabled title="Stop training first"' : ''}>
+            <div style="flex:1;min-width:220px"><b class="mName" title="Click to rename" style="cursor:pointer">${esc(r.label || prettyGame(r.game))}</b>
+              ${stateBadge(r.state)}${r.whole_game ? ' <span class="badge blue">whole game</span>' : ''}${r.human ? ' <span class="badge">your recordings</span>' : ''}
+              <div class="tiny muted">${esc(prettyGame(r.game))} · started ${when(r.created)} · ${human(r.steps || 0)} steps${r.best != null ? ` · best ${fmt(r.best)}` : ''} · ${r.clips} clips · <b>${mb(r.size)}</b></div></div>
+            ${r.human ? '' : `<a class="btn sm" href="#/dashboard/${encodeURIComponent(r.name)}">Dashboard</a><a class="btn sm" href="#/watch/${encodeURIComponent(r.name)}">Watch</a>`}
+            ${r.models.length ? `<button class="btn sm mBrains">Brains (${r.models.length}) ▾</button>` : ''}
+          </div>
+          <div class="mBrainList hidden" style="margin:10px 0 0 26px">
+            ${r.models.map(m => `<label class="check"><input type="checkbox" class="mBrain" value="${esc(m.name)}" ${isActive(r.state) && m.name === 'latest' ? 'disabled title="In use by training"' : ''}>
+              <div>${esc(brainName(m.name))} <span class="tiny muted">${mb(m.size)} · saved ${when(m.modified)}</span></div></label>`).join('')}
+            <div class="row" style="margin-top:6px"><button class="btn sm danger mBrainDel">Delete selected brains</button>
+              <span class="tiny muted">Watch and streaming need at least one brain; milestone brains are only for looking back.</span></div>
+          </div>
+        </div>`).join('')}</div></div>`
+      : '<div class="callout">No training runs yet.</div>'}</div>`;
+  if (!runs.length) return;
+  const picks = () => $$('.mPick:checked').map(i => i.value);
+  const upd = () => {
+    const p = picks(), size = runs.filter(r => p.includes(r.name)).reduce((a, r) => a + r.size, 0);
+    $('#mDel').disabled = !p.length; $('#mSel').textContent = p.length ? `${p.length} selected · ${mb(size)}` : '';
+  };
+  $('#mList').addEventListener('change', (e) => { if (e.target.classList.contains('mPick')) upd(); });
+  $('#mAll').onchange = () => { $$('.mPick:not(:disabled)').forEach(i => i.checked = $('#mAll').checked); upd(); };
+  $('#mDel').onclick = async () => {
+    const p = picks(); if (!p.length) return;
+    if (!confirm(`Delete ${p.length} run${p.length > 1 ? 's' : ''}? This removes their brains, clips and stats for good. Exported files in Videos\\Game Learner are kept.`)) return;
+    const r = await api.post('/api/runs/delete', { names: p }).catch(fail);
+    if (r) toast(`Deleted ${r.deleted.length}.${r.skipped.length ? ` ${r.skipped.length} still training (stop them first).` : ''}`);
+    refreshRuns(); route();
+  };
+  $$('.mBrains').forEach(b => b.onclick = () => b.closest('[data-run]').querySelector('.mBrainList').classList.toggle('hidden'));
+  $$('.mBrainDel').forEach(b => b.onclick = async () => {
+    const box = b.closest('[data-run]'), name = box.dataset.run;
+    const sel = [...box.querySelectorAll('.mBrain:checked')].map(i => i.value);
+    if (!sel.length) return toast('Tick the brains to delete first.');
+    const left = box.querySelectorAll('.mBrain').length - sel.length;
+    if (!confirm(`Delete ${sel.length} saved brain${sel.length > 1 ? 's' : ''}?${left ? '' : ' That leaves this run with none: you could not watch or stream it until it trains again.'}`)) return;
+    await api.post(`/api/runs/${encodeURIComponent(name)}/models/delete`, { models: sel }).catch(fail);
+    toast('Deleted.'); route();
+  });
+  $$('.mName').forEach(n => n.onclick = async () => {
+    const name = n.closest('[data-run]').dataset.run;
+    const label = prompt('Name for this run:', n.textContent); if (label == null) return;
+    await api.post(`/api/runs/${encodeURIComponent(name)}/rename`, { label: label.trim() }).catch(fail);
+    n.textContent = label.trim() || n.textContent; refreshRuns();
+  });
+};
+
 /* ================================================================ WATCH */
 pages.watch = async (runName) => {
   await refreshRuns();

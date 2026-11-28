@@ -551,6 +551,69 @@ def api_delete_run(name):
     return jsonify(ok=True)
 
 
+def _dir_size(p: Path) -> int:
+    total = 0
+    for f in p.rglob("*"):
+        try:
+            if f.is_file():
+                total += f.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+@app.get("/api/manage")
+def api_manage():
+    """Every run with what's taking space, for the Saved AIs page."""
+    out = []
+    for run in reversed(list_runs()):
+        s = run_summary(run)
+        models = []
+        for m in sorted((run / "models").glob("*.zip")) if (run / "models").exists() else []:
+            if ".saving" in m.name:
+                continue
+            models.append({"name": m.stem, "size": m.stat().st_size, "modified": m.stat().st_mtime})
+        out.append({"name": run.name, "label": s["config"].get("label"), "game": s["game"], "human": s["human"],
+                    "created": s["created"], "steps": s["steps"], "best": s["best"], "state": s["state"],
+                    "size": _dir_size(run), "models": models, "clips": s["clips"],
+                    "whole_game": bool(s["config"].get("campaign"))})
+    return jsonify(out)
+
+
+@app.post("/api/runs/delete")
+def api_delete_runs():
+    names = (request.json or {}).get("names") or []
+    deleted, skipped = [], []
+    for name in names:
+        run = run_path(name)
+        if run_summary(run)["state"] in ("starting", "studying", "running", "recording", "stopping", "saving"):
+            skipped.append(name)  # still training
+            continue
+        if rotation.running and name in rotation.runs:
+            rotation.stop()
+        cur = sessions.current
+        if cur is not None and getattr(cur, "run_dir", None) == run:
+            sessions.stop()
+        shutil.rmtree(run, ignore_errors=True)
+        deleted.append(name)
+    return jsonify(deleted=deleted, skipped=skipped)
+
+
+@app.post("/api/runs/<name>/models/delete")
+def api_delete_models(name):
+    run = run_path(name)
+    training = run_summary(run)["state"] in ("starting", "studying", "running", "recording", "stopping", "saving")
+    deleted = []
+    for m in (request.json or {}).get("models") or []:
+        if training and m == "latest":
+            continue  # the running training keeps writing this one
+        p = run / "models" / f"{Path(m).name}.zip"
+        if p.exists():
+            p.unlink()
+            deleted.append(m)
+    return jsonify(deleted=deleted)
+
+
 @app.post("/api/runs/<name>/rename")
 def api_rename(name):
     run = run_path(name)
