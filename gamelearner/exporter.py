@@ -446,6 +446,15 @@ def progress_summary(run: Path) -> dict:
         if s["entropy"] < 0.25 * s["first_entropy"] and steps < 2_000_000:
             findings.append(("problem", "It stopped experimenting very early (low exploration). It may have settled on a "
                                         "habit that isn't good enough; a new run with more game copies can help."))
+    dead = 0
+    for r in stats[-100:]:
+        if abs(r.get("explained_variance", 1)) < 1e-4 and r.get("clip_fraction", 1) < 0.001:
+            dead += 1
+    if len(stats) >= 50 and dead >= 0.9 * min(100, len(stats)):
+        findings.insert(0, ("problem", "The AI's brain has stopped reacting to the screen: its predictions are identical "
+                                       "for every situation (prediction quality exactly 0, and its play no longer changes "
+                                       "between updates). It can't learn like this. Start a new run. (Game Learner "
+                                       "1.4.6 and earlier could do this after 'Copy my play first' with the large brain.)"))
     ev = s.get("explained_variance")
     if ev is not None and ev == ev and ev < 0 and steps > 500_000:
         findings.append(("problem", "Its sense of how well it's doing is still poor (prediction quality below 0). Usually "

@@ -362,6 +362,16 @@ def _train(run: Path, extra_steps: int | None):
             with open(stats_path, "a", newline="") as f:
                 csv.writer(f).writerow([f"{time.time():.0f}", self.total(), f"{rate:.1f}"] +
                                        [f"{vals.get(k, float('nan')):.6g}" for k in STAT_KEYS])
+            # a "dead" brain predicts the same thing for every screen and can't learn: say so once
+            ev, clip = vals.get("train/explained_variance"), vals.get("train/clip_fraction")
+            if ev is not None and clip is not None and abs(ev) < 1e-4 and clip < 0.001:
+                self.flat_updates = getattr(self, "flat_updates", 0) + 1
+            else:
+                self.flat_updates = 0
+            if getattr(self, "flat_updates", 0) == 100 and not getattr(self, "warned_dead", False):
+                self.warned_dead = True
+                media.journal(run, "**Warning:** the AI's brain has stopped reacting to the screen (its predictions "
+                                   "are identical for everything), so it can't learn. Start a new run.")
 
         def snapshot(self, total):
             if total == self.last_snap:

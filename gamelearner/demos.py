@@ -201,9 +201,17 @@ def load_dataset(game: str, combos: list[list[str]], vision: str = "gray84"):
     return ds.obs(np.arange(ds.n)), ds.actions
 
 
-def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: int = 4000,
+def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: int = 3000,
              vision: str = "gray84") -> dict | None:
-    """Teach a fresh PPO model to copy your recordings before it practises on its own."""
+    """Teach a fresh PPO model to copy your recordings before it practises on its own.
+
+    Gentle on purpose: a too-aggressive study can collapse the network into always pressing your
+    most common buttons (and then it can't learn at all). It stops when held-back moves stop
+    improving, keeps the best version, and if the result is no better than "always press the most
+    common thing" (or it only ever predicts one thing), it's thrown away and training starts fresh.
+    """
+    import copy
+
     import torch
 
     ds = Dataset(game, combos, vision, log)
@@ -213,31 +221,34 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
     acts = ds.actions
     rng = np.random.default_rng(0)
     order = rng.permutation(ds.n)
-    n_val = max(50, ds.n // 20)
+    n_val = max(100, ds.n // 10)
     val, train = order[:n_val], order[n_val:]
+    baseline = np.bincount(acts[val]).max() / len(val)   # "always press your most common choice"
     policy = model.policy
-    policy.set_training_mode(True)
-    opt = torch.optim.Adam(policy.parameters(), lr=3e-4)
-    batch = 256
-    epochs = int(np.clip(max_updates * batch / max(1, len(train)), 1, 30))
+    original = copy.deepcopy(policy.state_dict())
+    opt = torch.optim.Adam(policy.parameters(), lr=1e-4)
+    batch = 128
+    epochs = int(np.clip(max_updates * batch / max(1, len(train)), 1, 10))
     dev = policy.device
     minutes = ds.n * FRAME_SKIP / 3600
-    log(f"Studying your recordings: {minutes:.1f} min of play, {ds.n:,} decisions, {epochs} passes...")
+    log(f"Studying your recordings: {minutes:.1f} min of play, {ds.n:,} decisions, up to {epochs} passes...")
 
-    def accuracy(idx):
+    def evaluate(idx):
         policy.set_training_mode(False)
-        hits = 0
+        preds = []
         with torch.no_grad():
             for s in range(0, len(idx), 256):
                 b = idx[s:s + 256]
                 o = torch.as_tensor(ds.obs(b), device=dev)
-                pred = policy.get_distribution(o).distribution.probs.argmax(1).cpu().numpy()
-                hits += int((pred == acts[b]).sum())
+                preds.append(policy.get_distribution(o).distribution.probs.argmax(1).cpu().numpy())
         policy.set_training_mode(True)
-        return hits / max(1, len(idx))
+        p = np.concatenate(preds)
+        return float((p == acts[idx]).mean()), float(np.bincount(p).max() / len(p))
 
-    before = accuracy(val)
+    before, _ = evaluate(val)
+    best, best_state, stale = -1.0, None, 0
     for ep in range(epochs):
+        policy.set_training_mode(True)
         rng.shuffle(train)
         for s in range(0, len(train), batch):
             b = train[s:s + batch]
@@ -249,8 +260,23 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
             loss.backward()
             torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
             opt.step()
-    after = accuracy(val)
+        acc, one_choice = evaluate(val)
+        if acc > best + 0.005:
+            best, best_state, stale, best_one = acc, copy.deepcopy(policy.state_dict()), 0, one_choice
+        else:
+            stale += 1
+            if stale >= 2:
+                break
     policy.set_training_mode(False)
-    log(f"Done studying: it now picks what you picked {after:.0%} of the time (was {before:.0%}).")
-    return {"minutes": round(minutes, 1), "decisions": int(ds.n), "accuracy": round(after, 3),
-            "accuracy_before": round(before, 3), "epochs": epochs}
+    useful = best_state is not None and best > baseline + 0.05 and best_one < 0.9
+    if not useful:
+        policy.load_state_dict(original)
+        log(f"Studying didn't produce anything better than always pressing your most common buttons "
+            f"({best:.0%} vs {baseline:.0%}), so it starts from scratch instead. More varied recordings help.")
+        return {"minutes": round(minutes, 1), "decisions": int(ds.n), "accuracy": round(max(best, 0), 3),
+                "accuracy_before": round(before, 3), "baseline": round(float(baseline), 3), "used": False}
+    policy.load_state_dict(best_state)
+    log(f"Done studying: it now picks what you picked {best:.0%} of the time "
+        f"(was {before:.0%}; always pressing your most common choice would get {baseline:.0%}).")
+    return {"minutes": round(minutes, 1), "decisions": int(ds.n), "accuracy": round(best, 3),
+            "accuracy_before": round(before, 3), "baseline": round(float(baseline), 3), "used": True}

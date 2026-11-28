@@ -39,6 +39,6 @@ r = subprocess.run([sys.executable, "learner.py", "train-run", str(run), "--step
 print(r.stdout[-3000:], r.stderr[-3000:])
 study = json.loads((run / "config.json").read_text()).get("demo_study")
 print("study result:", study)
-if r.returncode != 0 or not study or study["accuracy"] < max(0.45, study["accuracy_before"] + 0.2):
+if r.returncode != 0 or not study or not study.get("used") or study["accuracy"] < study["baseline"] + 0.1:
     sys.exit("DEMO LEARNING FAILED")
 print("DEMOS OK")
