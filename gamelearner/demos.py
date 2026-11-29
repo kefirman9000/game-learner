@@ -253,18 +253,22 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
 
     def evaluate(idx):
         policy.set_training_mode(False)
-        preds = []
+        preds, nll = [], 0.0
         with torch.no_grad():
             for s in range(0, len(idx), 256):
                 b = idx[s:s + 256]
                 o = torch.as_tensor(ds.obs(b), device=dev)
-                preds.append(policy.get_distribution(o).distribution.probs.argmax(1).cpu().numpy())
+                probs = policy.get_distribution(o).distribution.probs
+                preds.append(probs.argmax(1).cpu().numpy())
+                a = torch.as_tensor(acts[b], device=dev)
+                nll += float(-torch.log(probs.gather(1, a[:, None]).clamp_min(1e-8)).sum())
         policy.set_training_mode(True)
         p = np.concatenate(preds)
-        return float((p == acts[idx]).mean()), float(np.bincount(p).max() / len(p))
+        return float((p == acts[idx]).mean()), float(np.bincount(p).max() / len(p)), nll / len(idx)
 
-    before, _ = evaluate(val)
+    before, _, _ = evaluate(val)
     best, best_state, stale = -1.0, None, 0
+    best_loss = float("inf")
     for ep in range(epochs):
         policy.set_training_mode(True)
         rng.shuffle(train)
@@ -278,12 +282,18 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
             loss.backward()
             torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
             opt.step()
-        acc, one_choice = evaluate(val)
+        acc, one_choice, val_loss = evaluate(val)
+        improving = False
         if acc > best + 0.005:
-            best, best_state, stale, best_one = acc, copy.deepcopy(policy.state_dict()), 0, one_choice
+            best, best_state, best_one, improving = acc, copy.deepcopy(policy.state_dict()), one_choice, True
+        # how sure it is of the right answer keeps improving even while its top guess hasn't flipped
+        # yet, so that counts as progress too (stopping on accuracy alone quit just before it clicked)
+        if val_loss < best_loss * 0.995:
+            best_loss, improving = val_loss, True
+        if improving:
+            stale = 0
         else:
             stale += 1
-            # patient: progress often stalls for a few passes before it "gets" the screen
             if stale >= 6 and ep >= 10:
                 break
     policy.set_training_mode(False)
