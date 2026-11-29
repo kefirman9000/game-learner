@@ -142,7 +142,7 @@ def run_summary(run: Path) -> dict:
     cfg = read_json(run / "config.json", {})
     st = read_json(run / "status.json", {}) or {}
     state = st.get("state", "new")
-    if state in ("starting", "studying", "running", "recording", "stopping", "saving") and not pid_alive(st.get("pid")):
+    if state in ("starting", "solving", "studying", "running", "recording", "stopping", "saving") and not pid_alive(st.get("pid")):
         state = "crashed" if state not in ("stopping", "saving") else "stopped"
     rows = media.read_episodes(str(run))
     recent = rows[-50:]
@@ -203,7 +203,7 @@ def start_training_process(run: Path, extra_steps: int | None = None):
 def any_training() -> str | None:
     for run in list_runs():
         s = run_summary(run)
-        if s["state"] in ("starting", "studying", "running", "recording", "stopping", "saving"):
+        if s["state"] in ("starting", "solving", "studying", "running", "recording", "stopping", "saving"):
             return run.name
     return None
 
@@ -309,6 +309,7 @@ def api_games():
             "has_recipe": bool(recipes.recipe_for(g, games.CUSTOM_DIR / g if games.is_custom(g) else None)),
             "races_ghost": bool(recipes.pace_unit(g, games.CUSTOM_DIR / g if games.is_custom(g) else None)),
             "has_radar": radar.supported(g),
+            "solvable": _solvable(g),
         })
     return jsonify(out)
 
@@ -479,6 +480,11 @@ def api_live_json(name):
     return jsonify(read_json(run_path(name) / "live.json", {}))
 
 
+def _solvable(g):
+    from . import solver
+    return solver.supported(g)
+
+
 @app.post("/api/train")
 def api_train():
     body = request.json or {}
@@ -504,6 +510,11 @@ def api_train():
     cfg["radar"] = bool(body.get("radar")) and radar.supported(cfg["game"])
     cfg["vision"] = body.get("vision") if body.get("vision") in ("gray84", "color112") else "gray84"
     cfg["brain"] = body.get("brain") or ("large" if whole_game else "standard")
+    from . import solver
+    cfg["solver"] = bool(body.get("solver")) and solver.supported(cfg["game"])
+    cfg["solver_minutes"] = min(120.0, max(1.0, float(body.get("solver_minutes") or 10)))
+    if whole_game:
+        cfg["campaign_forward"] = bool(body.get("campaign_forward", True))
     run = new_run(cfg["game"], cfg, body.get("name") or None)
     start_training_process(run)
     return jsonify(run_summary(run))
@@ -547,7 +558,7 @@ def api_resume(name):
 @app.delete("/api/runs/<name>")
 def api_delete_run(name):
     run = run_path(name)
-    if run_summary(run)["state"] in ("starting", "studying", "running", "recording"):
+    if run_summary(run)["state"] in ("starting", "solving", "studying", "running", "recording"):
         abort(409, "Stop training before deleting.")
     shutil.rmtree(run)
     return jsonify(ok=True)
@@ -588,7 +599,7 @@ def api_delete_runs():
     deleted, skipped = [], []
     for name in names:
         run = run_path(name)
-        if run_summary(run)["state"] in ("starting", "studying", "running", "recording", "stopping", "saving"):
+        if run_summary(run)["state"] in ("starting", "solving", "studying", "running", "recording", "stopping", "saving"):
             skipped.append(name)  # still training
             continue
         if rotation.running and name in rotation.runs:
@@ -604,7 +615,7 @@ def api_delete_runs():
 @app.post("/api/runs/<name>/models/delete")
 def api_delete_models(name):
     run = run_path(name)
-    training = run_summary(run)["state"] in ("starting", "studying", "running", "recording", "stopping", "saving")
+    training = run_summary(run)["state"] in ("starting", "solving", "studying", "running", "recording", "stopping", "saving")
     deleted = []
     for m in (request.json or {}).get("models") or []:
         if training and m == "latest":

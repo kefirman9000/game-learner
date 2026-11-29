@@ -21,6 +21,10 @@ Write-Host "== record play for the AI, then a run that studies it first"
 & $Py (Join-Path $PSScriptRoot "demo_test.py")
 if ($LASTEXITCODE -ne 0) { exit 1 }
 
+Write-Host "== solver: search with save states, frame-exact replay, practice save points"
+& $Py (Join-Path $PSScriptRoot "solver_test.py")
+if ($LASTEXITCODE -ne 0) { exit 1 }
+
 Write-Host "== go live (to a local file instead of YouTube): video + game audio"
 & $Py (Join-Path $PSScriptRoot "stream_test.py")
 if ($LASTEXITCODE -ne 0) { exit 1 }

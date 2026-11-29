@@ -240,7 +240,9 @@ def _study_recordings(run: Path, cfg: dict, model):
     import json as _json
     from . import demos
     from .wrappers import button_combos
-    metas = sorted(demos.game_dir(cfg["game"]).glob("*.json"))
+    # your play if asked for, plus the solver's routes (solver.py) if it found any
+    parts = "*" if cfg.get("learn_from_demos") else "solver_*"
+    metas = sorted(demos.game_dir(cfg["game"]).glob(parts + ".json"))
     if not metas:
         return
     buttons = _json.loads(metas[0].read_text())["buttons"]
@@ -254,13 +256,26 @@ def _study_recordings(run: Path, cfg: dict, model):
         media.journal(run, msg)
     try:
         result = demos.pretrain(model, cfg["game"], combos, log=log, vision=cfg.get("vision", "gray84"),
-                                radar=bool(cfg.get("radar")))
+                                radar=bool(cfg.get("radar")), parts=parts)
     except Exception as e:  # never lose the run over this; it just starts from scratch
         log(f"Couldn't learn from your recordings ({e}); starting from scratch instead.")
         return
     if result:
         cfg["demo_study"] = result
         (run / "config.json").write_text(_json.dumps(cfg, indent=2))
+
+
+LR_START = 2.5e-4
+
+
+def schedule(frac: float, tuning: int = 2) -> tuple[float, float]:
+    """(learning rate, how much to experiment) after `frac` of the planned training (0..1).
+    Learning rate eases from 2.5e-4 down to 2.5e-5; experimenting from 0.02 to 0.005 over the
+    first 60% (older runs start from their original 0.01)."""
+    lr = LR_START * (1 - 0.9 * frac)
+    start = 0.02 if tuning >= 2 else 0.01
+    ent = start - (start - 0.005) * min(1.0, frac / 0.6)
+    return lr, ent
 
 
 def _train(run: Path, extra_steps: int | None):
@@ -290,6 +305,20 @@ def _train(run: Path, extra_steps: int | None):
         media.journal(run, f"Resumed at {media.human_steps(done_before)} steps.")
     print(f"Training {game} on {device} with {n_envs} game copies -> {run}", flush=True)
 
+    if cfg.get("solver"):  # find a route through the level(s) first (solver.py); reused on resume
+        from . import solver
+
+        def slog(msg):
+            print(msg, flush=True)
+            media.journal(run, msg)
+        try:
+            write_status(run, state="solving", level=None)
+            cfg["solver_report"] = {**cfg.get("solver_report", {}),
+                                    **solver.solve_run(run, cfg, slog, lambda **kw: write_status(run, state="solving", **kw))}
+            (run / "config.json").write_text(json.dumps(cfg, indent=2))
+        except Exception as e:  # never lose the run over this; it practises without a route
+            slog(f"The solver couldn't run ({type(e).__name__}: {e}); practising without it.")
+
     def thunk(rank):
         def make():
             return build_env(cfg, rank, str(run / "logs" / f"episodes_env{rank}.csv"),
@@ -303,11 +332,13 @@ def _train(run: Path, extra_steps: int | None):
         model = PPO.load(latest, env=venv, device=device)
     else:
         from .brains import policy_kwargs
+        # tuning v2: longer stretches of play per update and bigger batches (steadier learning)
+        cfg["tuning"] = 2
         model = PPO("CnnPolicy", venv, device=device, verbose=0, policy_kwargs=policy_kwargs(cfg.get("brain", "standard")),
-                    n_steps=128, batch_size=256, n_epochs=4, learning_rate=2.5e-4,
-                    clip_range=0.1, ent_coef=0.01, vf_coef=0.5, gamma=0.99, gae_lambda=0.95,
+                    n_steps=256, batch_size=512, n_epochs=4, learning_rate=LR_START,
+                    clip_range=0.1, ent_coef=0.02, vf_coef=0.5, gamma=0.99, gae_lambda=0.95,
                     tensorboard_log=str(run / "tensorboard"))
-        if cfg.get("learn_from_demos"):
+        if cfg.get("learn_from_demos") or cfg.get("solver"):
             _study_recordings(run, cfg, model)
 
     def save_latest():
@@ -361,6 +392,13 @@ def _train(run: Path, extra_steps: int | None):
                 self.next_at += self.every
                 self.snapshot(total)
             return True
+
+        def _on_rollout_start(self):
+            # experiment a lot early, then settle on what works; learn in smaller steps as it improves
+            frac = min(1.0, self.total() / max(1, cfg.get("target_steps", target_total)))
+            lr, ent = schedule(frac, cfg.get("tuning", 1))
+            self.model.lr_schedule = lambda _: lr
+            self.model.ent_coef = ent
 
         def _on_rollout_end(self):
             vals = self.model.logger.name_to_value

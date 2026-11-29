@@ -92,13 +92,13 @@ const SYS = { Snes: 'SNES', GbAdvance: 'GBA', GameBoy: 'Game Boy', GbColor: 'GB 
   Sms: 'Master System', GameGear: 'Game Gear', PCEngine: 'PC Engine', Atari2600: 'Atari 2600', N64: 'N64', NintendoDs: 'DS', '32x': '32X' };
 const sysOf = (g) => { const b = (g || '').replace(/-v\d+$/, '').replace(/-Custom$/, ''); const s = b.split('-').pop(); return SYS[s] || s; };
 function stateBadge(st) {
-  const m = { running: ['green', 'Training', true], starting: ['blue', 'Starting', true], studying: ['blue', 'Studying your play', true], recording: ['violet', 'Recording a milestone', true],
+  const m = { running: ['green', 'Training', true], starting: ['blue', 'Starting', true], solving: ['blue', 'Solving the level', true], studying: ['blue', 'Studying recordings', true], recording: ['violet', 'Recording a milestone', true],
     stopping: ['amber', 'Stopping', true], saving: ['amber', 'Saving', true], finished: ['', 'Finished'], stopped: ['', 'Stopped'],
     crashed: ['red', 'Stopped unexpectedly'], error: ['red', 'Error'], new: ['', 'Not started'] }[st] || ['', st];
   return `<span class="badge ${m[0]}">${m[2] ? '<i class="pulse"></i>' : ''}${m[1]}</span>`;
 }
 const runLabel = (r) => `${r.config?.label || prettyGame(r.game)} · ${new Date(r.created * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${new Date(r.created * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
-const isActive = (st) => ['running', 'starting', 'studying', 'recording', 'stopping', 'saving'].includes(st);
+const isActive = (st) => ['running', 'starting', 'solving', 'studying', 'recording', 'stopping', 'saving'].includes(st);
 
 /* ---------------------------------------------------------------- global state */
 const G = { system: null, runs: [], games: [], cleanup: [] };
@@ -315,6 +315,8 @@ pages.train = async (gameArg) => {
             <option value="gray84">Standard: small black-and-white picture, fastest</option></select></label>
           <label class="check" id="radarRow"><input type="checkbox" id="radar" checked><div><b>Enemy radar</b><span>Reads where every enemy and item is from the game's memory and marks them in what the AI sees (enemies as bright red blocks), so it knows where the danger is from the start. Viewers still see the normal game; Watch's "AI's view" shows the markers.</span></div></label>
           <label class="check" id="ghostRow"><input type="checkbox" id="ghost" checked><div><b>Race its own best</b><span>Points for being as fast as its fastest time so far at each point of the level or track, and a penalty for being slower. Pushes it to get quicker, not just finish.</span></div></label>
+          <label class="check" id="forwardRow"><input type="checkbox" id="forward" checked><div><b>Keep moving forward</b><span>Once it clears a level it moves on to the next one and keeps retrying that one after every death, instead of going back to earlier levels. It only returns to the first level after going through all of them.</span></div></label>
+          <label class="check" id="solverRow"><input type="checkbox" id="solver" checked><div><b>Solve it first</b><span>Before practice, spends <select id="solverMin" style="height:26px"><option value="5">5</option><option value="10" selected>10</option><option value="20">20</option><option value="40">40</option></select> minutes searching for a way through the level by trial and error with save states (the game plays out exactly the same every time, so this works far faster than learning). The route it finds gives practice save points all along the level, past where the AI would keep dying, and a recording it studies first. Routes are kept and reused by later runs.</span></div></label>
           <label class="check" id="hardRow"><input type="checkbox" id="practice" checked><div><b>Practise the hard parts</b><span>Some attempts start from the furthest point it has reached so far, so it gets practice where it actually fails instead of replaying the easy start.</span></div></label></div></div>
       <div class="form-sec"><div class="lbl"><b><span class="step-num">3</span>Goal</b><p>What counts as doing well.</p></div>
         <div class="choice-grid" id="goal">
@@ -364,6 +366,8 @@ pages.train = async (gameArg) => {
     $('#state').innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
     $('#stateHint').innerHTML = `<a href="#/play/${encodeURIComponent(g.game)}">Play it yourself</a> to save your own starting point (e.g. the first level).`;
     $('#hardRow').classList.toggle('hidden', !g.has_recipe);
+    $('#solverRow').classList.toggle('hidden', !g.solvable);
+    $('#forwardRow').classList.toggle('hidden', $('#state').value !== '__campaign__');
     $('#ghostRow').classList.toggle('hidden', !g.races_ghost);
     $('#radarRow').classList.toggle('hidden', !g.has_radar);
     const secs = g.demo_seconds || 0;
@@ -380,7 +384,8 @@ pages.train = async (gameArg) => {
   };
   const pickBrain = () => { $('#brain').value = ($('#state').value === '__campaign__' || sys.gpu) ? 'large' : 'standard'; $('#vision').value = sys.gpu ? 'color112' : 'gray84'; };
   $('#game').onchange = () => { updateGame(); pickBrain(); }; $('#envs').oninput = updateEta;
-  $('#state').addEventListener('change', pickBrain); setTimeout(pickBrain);
+  $('#state').addEventListener('change', pickBrain);
+  $('#state').addEventListener('change', () => $('#forwardRow').classList.toggle('hidden', $('#state').value !== '__campaign__')); setTimeout(pickBrain);
   updateGame(); updateEta();
   $('#go').onclick = async () => {
     const ov = {}; $$('[data-ov]').forEach(c => ov[c.dataset.ov] = c.checked);
@@ -388,6 +393,8 @@ pages.train = async (gameArg) => {
       game: $('#game').value, state: $('#state').value || null, reward: $('#goal .on').dataset.v,
       steps: +$('#len .on').dataset.v, n_envs: +$('#envs').value, max_steps: +$('#maxSteps').value,
       name: null, learn_from_demos: $('#useDemos').checked, practice_hard_parts: $('#practice').checked, race_ghost: $('#ghost').checked, radar: $('#radar').checked && !$('#radarRow').classList.contains('hidden'), brain: $('#brain').value, vision: $('#vision').value,
+      solver: $('#solver').checked && !$('#solverRow').classList.contains('hidden'), solver_minutes: +$('#solverMin').value,
+      campaign_forward: $('#forward').checked,
       rec: { milestones: $('#rMile').checked, every: +$('#rEvery').value, clip_seconds: +$('#rLen').value,
         best_catches: $('#rBest').checked, timelapse: $('#rTl').checked, timelapse_every: +$('#rTlEvery').value,
         live_view: $('#rLive').checked, overlay: ov },

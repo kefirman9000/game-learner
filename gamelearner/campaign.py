@@ -1,7 +1,10 @@
 """'Whole game' mode: one AI learns a list of levels and plays them in order.
 
 Training (curriculum): every attempt starts on one of the levels unlocked so far: half the
-time the furthest one, otherwise any earlier one so it doesn't forget them. A level unlocks
+time the furthest one, otherwise any earlier one so it doesn't forget them.
+Training ("keep moving forward", cfg["campaign_forward"]): each game copy stays on its level,
+retrying after every death, until it clears it from the real start; then it moves on to the
+next one, and only loops back to the first level after the last. Positions survive a resume. A level unlocks
 the next once it has been cleared CLEARS_TO_UNLOCK times. Each game copy keeps its tallies in
 runs/<run>/levels/env<N>.json and all copies read each other's.
 
@@ -92,10 +95,19 @@ class Campaign(gym.Wrapper):
         self.current = self.levels[0]
         self.cleared = False
         self._known_unlocked = 1
+        self.forward = bool(cfg.get("campaign_forward")) and not self.in_order
+        self.pos = 0
+        if self.forward and run is not None:
+            try:
+                self.pos = int(json.loads((run / "levels" / f"pos{rank}.json").read_text())["i"])
+            except (OSError, ValueError, KeyError, json.JSONDecodeError):
+                self.pos = rank % 2   # spread the copies over the first two levels at the start
 
     def _pick(self) -> str:
         if self.in_order:
             return self.levels[self.cursor["i"] % len(self.levels)]
+        if self.forward:
+            return self.levels[self.pos % len(self.levels)]
         tal = tallies(self.run)
         n = unlocked(self.levels, tal)
         if self.rank == 0 and n > self._known_unlocked:
@@ -107,6 +119,16 @@ class Campaign(gym.Wrapper):
     def reset(self, **kw):
         if self.in_order and self.cleared:
             self.cursor["i"] = (self.cursor["i"] + 1) % len(self.levels)
+        if self.forward and self.cleared:
+            self.pos = (self.pos + 1) % len(self.levels)
+            if self.run is not None:
+                d = self.run / "levels"
+                d.mkdir(exist_ok=True)
+                tmp = d / f"pos{self.rank}.tmp"
+                tmp.write_text(json.dumps({"i": self.pos}))
+                media.replace_file(tmp, d / f"pos{self.rank}.json")
+                if self.pos == 0 and self.rank == 0:
+                    media.journal(self.run, "Went through every level; starting the loop again from the first.")
         self.cleared = False
         self.current = self._pick()
         raw = self.env.unwrapped

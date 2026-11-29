@@ -35,6 +35,7 @@ OVERRIDES = {
         "combos": [[], ["RIGHT"], ["RIGHT", "Y"], ["RIGHT", "B"], ["RIGHT", "Y", "B"], ["RIGHT", "A"],
                    ["LEFT"], ["LEFT", "Y"], ["DOWN"], ["Y"]],
         # runs made before that keep their controls (their brains were built for 11 choices)
+        "solver_prefer": "RIGHT",   # the solver mostly tries choices that move right (solver.py)
         "combos_legacy": [[], ["RIGHT"], ["RIGHT", "Y"], ["RIGHT", "B"], ["RIGHT", "Y", "B"], ["RIGHT", "A"],
                           ["RIGHT", "Y", "A"], ["LEFT"], ["LEFT", "B"], ["B"], ["DOWN"]],
         # "Whole game": the levels stable-retro has starting points for, in the order you'd play them
@@ -305,7 +306,7 @@ class MarioWorldProgress(gym.Wrapper):
             info = dict(info, goal=True)
         elif self.since_best >= self.PATIENCE:
             trunc = True
-        info = dict(info, progress=self.best)
+        info = dict(info, progress=self.best, height=self._mem(0x7E0096, "<u2"))
         return obs, r, term, trunc, info
 
 

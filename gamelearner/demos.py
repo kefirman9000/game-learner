@@ -105,7 +105,7 @@ class DemoRecorder:
 
 def summary(game: str) -> dict:
     d = game_dir(game)
-    parts = sorted(d.glob("*.json")) if d.exists() else []
+    parts = sorted(d.glob("you_*.json")) if d.exists() else []   # your play (not the solver's routes)
     seconds = 0.0
     for p in parts:
         try:
@@ -142,13 +142,14 @@ MAX_DECISIONS = 30_000   # newest ~33 minutes of play per game are used for stud
 class Dataset:
     """All recordings for a game, ready to study; 4-frame stacks are built per batch to save memory."""
 
-    def __init__(self, game: str, combos: list[list[str]], vision: str = "gray84", log=print, radar: bool = False):
+    def __init__(self, game: str, combos: list[list[str]], vision: str = "gray84", log=print, radar: bool = False,
+                 parts: str = "*"):
         d = game_dir(game)
         no_marks = 0
         frames, actions, sources = [], [], []
         skipped = 0
         offset = 0
-        for meta_path in sorted(d.glob("*.json")) if d.exists() else []:
+        for meta_path in sorted(d.glob(parts + ".json")) if d.exists() else []:
             try:
                 meta = json.loads(meta_path.read_text())
                 data = np.load(meta_path.with_suffix(".npz"))
@@ -218,7 +219,7 @@ def load_dataset(game: str, combos: list[list[str]], vision: str = "gray84"):
 
 
 def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: int = 3000,
-             vision: str = "gray84", radar: bool = False) -> dict | None:
+             vision: str = "gray84", radar: bool = False, parts: str = "*") -> dict | None:
     """Teach a fresh PPO model to copy your recordings before it practises on its own.
 
     Gentle on purpose: a too-aggressive study can collapse the network into always pressing your
@@ -230,7 +231,7 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
 
     import torch
 
-    ds = Dataset(game, combos, vision, log, radar)
+    ds = Dataset(game, combos, vision, log, radar, parts)
     if ds.n < 200:
         log("Not enough recordings to learn from yet (need about 15 seconds of play or more).")
         return None
@@ -248,7 +249,7 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
     epochs = int(np.clip(max_updates * batch / max(1, len(train)), 3, 60))
     dev = policy.device
     minutes = ds.n * FRAME_SKIP / 3600
-    log(f"Studying your recordings: {minutes:.1f} min of play, {ds.n:,} decisions, up to {epochs} passes...")
+    log(f"Studying recordings: {minutes:.1f} min of play, {ds.n:,} decisions, up to {epochs} passes...")
 
     def evaluate(idx):
         policy.set_training_mode(False)

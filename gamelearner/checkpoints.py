@@ -9,6 +9,9 @@ A share of attempts start from a checkpoint: mostly the one just before the poin
 attempts from the real start usually end (that's where it needs practice), otherwise any of
 them. This is the core idea of the "Go-Explore" research on famously hard games.
 
+With the solver (solver.py), the run also starts with save points all along the route it
+found, so practice reaches parts of the level the AI couldn't get to on its own yet.
+
 Training only: Watch and live streams always play from the real start.
 """
 
@@ -28,7 +31,7 @@ SPREAD = 16          # checkpoints are kept at least (level so far / SPREAD) pro
 
 
 class Checkpoints(gym.Wrapper):
-    def __init__(self, env):
+    def __init__(self, env, seeds: dict | None = None):
         super().__init__(env)
         self.saved: dict[str, list[tuple[float, bytes]]] = {}   # level -> [(progress, compressed state)]
         self.reach: dict[str, deque] = {}                        # level -> furthest progress of recent real-start attempts
@@ -39,6 +42,11 @@ class Checkpoints(gym.Wrapper):
         self.frame = 0
         self.from_checkpoint = False
         self.origin = env.unwrapped.initial_state   # the real start (whole-game mode sets one per level)
+        for level, cps in (seeds or {}).items():    # the solver's route
+            self.level = level
+            for cp in cps:
+                self._keep(cp)
+        self.level = "default"
 
     def _level(self) -> str:
         return getattr(self.env.unwrapped, "_gl_level", None) or "default"

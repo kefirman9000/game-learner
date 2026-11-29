@@ -298,9 +298,14 @@ def build_env(cfg: dict, rank: int = 0, log_path: str | None = None, step_offset
     if cfg.get("race_ghost", True) and log_path and unit:
         from .pace import Pace  # training only: points for beating its best run's split times
         env = Pace(env, unit)
-    if cfg.get("practice_hard_parts") and log_path and recipes.recipe_for(cfg["game"], game_dir):
+    if (cfg.get("practice_hard_parts") or cfg.get("solver")) and log_path and recipes.recipe_for(cfg["game"], game_dir):
+        from pathlib import Path
         from .checkpoints import Checkpoints  # training only: some attempts start at its furthest point
-        env = Checkpoints(env)
+        seeds = None
+        if cfg.get("solver"):
+            from .solver import load_checkpoints  # save points along the solver's route
+            seeds = load_checkpoints(Path(log_path).parent.parent)
+        env = Checkpoints(env, seeds)
     if cfg.get("campaign"):  # "Whole game": choose the level for each attempt
         from pathlib import Path
         from .campaign import Campaign
