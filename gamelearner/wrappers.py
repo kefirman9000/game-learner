@@ -321,6 +321,10 @@ def build_env(cfg: dict, rank: int = 0, log_path: str | None = None, step_offset
         from .recorder import TrainingCamera, rec_options
         env = TrainingCamera(env, run_dir, rec_options(cfg), find(env, ButtonCombos),
                              step_offset, cfg.get("n_envs", 1))
+    if cfg.get("radar"):
+        from . import radar
+        if radar.supported(cfg["game"]):  # mark enemies/items in the AI's view, from the game's memory
+            env = radar.Radar(env, cfg["game"], cfg.get("vision", "gray84"))
     env = Eyes(env, cfg.get("vision", "gray84"))
     return env
 

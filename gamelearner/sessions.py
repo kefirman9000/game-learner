@@ -207,6 +207,8 @@ class PlaySession(Session):
         self.save_requests: list[str] = []
         self.buttons: list = []
         self.demo_on = False                     # "Record for the AI"
+        from . import radar
+        self._radar = radar.supported(game)      # also save enemy positions with recordings
         self.demo: demos.DemoRecorder | None = None
 
     def recording_target(self):
@@ -236,14 +238,14 @@ class PlaySession(Session):
             (round(len(self.demo.frames) * demos.FRAME_SKIP / 60, 1) if self.demo else 0)
         return out
 
-    def _demo_tick(self, obs, mask):
+    def _demo_tick(self, obs, mask, marks=None):
         if self.demo_on and self.demo is None:
             self.demo = demos.DemoRecorder(self.game, self.state, self.buttons)
         elif not self.demo_on and self.demo is not None:
             self.demo.flush()
             self.demo = None
         if self.demo is not None and not self.paused:
-            self.demo.add(obs, mask)
+            self.demo.add(obs, mask, marks)
 
     def run(self):
         env = games.make_base_env(self.game, self.state)
@@ -276,8 +278,12 @@ class PlaySession(Session):
                     continue
                 mask = np.array([1 if (b and b in self.held) else 0 for b in self.buttons], np.int8)
                 shown = obs  # the screen you reacted to when pressing these buttons
+                marks = None
+                if self.demo_on and self._radar:
+                    from . import radar
+                    marks = radar.boxes(self.game, env.unwrapped.data.memory)
                 obs, rew, term, trunc, _ = env.step(mask)
-                self._demo_tick(shown, mask)
+                self._demo_tick(shown, mask, marks)
                 score += float(rew)
                 chunk = None
                 if rate:

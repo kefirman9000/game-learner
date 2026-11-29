@@ -246,7 +246,8 @@ def _study_recordings(run: Path, cfg: dict, model):
         print(msg, flush=True)
         media.journal(run, msg)
     try:
-        result = demos.pretrain(model, cfg["game"], combos, log=log, vision=cfg.get("vision", "gray84"))
+        result = demos.pretrain(model, cfg["game"], combos, log=log, vision=cfg.get("vision", "gray84"),
+                                radar=bool(cfg.get("radar")))
     except Exception as e:  # never lose the run over this; it just starts from scratch
         log(f"Couldn't learn from your recordings ({e}); starting from scratch instead.")
         return

@@ -20,7 +20,7 @@ import numpy as np
 
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
-from . import broadcast, campaign, demos, exporter, games, media, recipes, updater
+from . import broadcast, campaign, demos, exporter, games, media, radar, recipes, updater
 from .play import _resolve_button
 from .sessions import PlaySession, SessionManager, WatchSession
 from .train import RUNS_DIR, list_runs, make_config, new_run
@@ -308,6 +308,7 @@ def api_games():
             "whole_game_levels": len(campaign.levels_for(g)) if recipes.campaign_for(g, games.CUSTOM_DIR / g if games.is_custom(g) else None) else 0,
             "has_recipe": bool(recipes.recipe_for(g, games.CUSTOM_DIR / g if games.is_custom(g) else None)),
             "races_ghost": bool(recipes.pace_unit(g, games.CUSTOM_DIR / g if games.is_custom(g) else None)),
+            "has_radar": radar.supported(g),
         })
     return jsonify(out)
 
@@ -500,6 +501,7 @@ def api_train():
     cfg["learn_from_demos"] = bool(body.get("learn_from_demos")) and demos.summary(cfg["game"])["seconds"] > 0
     cfg["practice_hard_parts"] = bool(body.get("practice_hard_parts", True))
     cfg["race_ghost"] = bool(body.get("race_ghost", True))
+    cfg["radar"] = bool(body.get("radar")) and radar.supported(cfg["game"])
     cfg["vision"] = body.get("vision") if body.get("vision") in ("gray84", "color112") else "gray84"
     cfg["brain"] = body.get("brain") or ("large" if whole_game else "standard")
     run = new_run(cfg["game"], cfg, body.get("name") or None)

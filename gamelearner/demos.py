@@ -54,6 +54,7 @@ class DemoRecorder:
         self.buttons = [b or "" for b in buttons]
         self.frames: list[np.ndarray] = []
         self.masks: list[np.ndarray] = []
+        self.marks: list[np.ndarray] = []   # enemy radar boxes per decision (games with radar support)
         self.starts: list[int] = [0]   # indexes where a new attempt (reset) begins
         self.n_frames = 0
         self.saved_decisions = 0
@@ -64,13 +65,16 @@ class DemoRecorder:
     def seconds(self) -> float:
         return (self.saved_decisions + len(self.frames)) * FRAME_SKIP / 60
 
-    def add(self, frame: np.ndarray, mask: np.ndarray):
+    def add(self, frame: np.ndarray, mask: np.ndarray, marks=None):
         """Call once per emulator frame with the frame shown and the buttons held for it."""
         self.n_frames += 1
         if self.n_frames % FRAME_SKIP:
             return
         self.frames.append(cv2.resize(frame, (112, 112), interpolation=cv2.INTER_AREA))
         self.masks.append(np.asarray(mask, np.int8).copy())
+        if marks is not None:
+            from .radar import pack
+            self.marks.append(pack(marks))
         if len(self.frames) >= FLUSH_EVERY:
             self.flush()
 
@@ -86,15 +90,17 @@ class DemoRecorder:
         d = game_dir(self.game)
         d.mkdir(parents=True, exist_ok=True)
         name = f"you_{self.stamp}_{self.part:03d}"
+        extra = {"marks": np.stack(self.marks)} if len(self.marks) == len(self.frames) else {}
         np.savez_compressed(d / (name + ".npz"), frames=np.stack(self.frames), masks=np.stack(self.masks),
-                            starts=np.array(sorted(set(s for s in self.starts if s < len(self.frames))), np.int32))
+                            starts=np.array(sorted(set(s for s in self.starts if s < len(self.frames))), np.int32),
+                            **extra)
         (d / (name + ".json")).write_text(json.dumps({
             "game": self.game, "state": self.state, "buttons": self.buttons,
             "decisions": len(self.frames), "seconds": round(len(self.frames) * FRAME_SKIP / 60, 1),
             "frame_skip": FRAME_SKIP, "format": RECORD_FORMAT, "created": time.time()}))
         self.saved_decisions += len(self.frames)
         self.part += 1
-        self.frames, self.masks, self.starts = [], [], [0]
+        self.frames, self.masks, self.marks, self.starts = [], [], [], [0]
 
 
 def summary(game: str) -> dict:
@@ -136,8 +142,9 @@ MAX_DECISIONS = 30_000   # newest ~33 minutes of play per game are used for stud
 class Dataset:
     """All recordings for a game, ready to study; 4-frame stacks are built per batch to save memory."""
 
-    def __init__(self, game: str, combos: list[list[str]], vision: str = "gray84", log=print):
+    def __init__(self, game: str, combos: list[list[str]], vision: str = "gray84", log=print, radar: bool = False):
         d = game_dir(game)
+        no_marks = 0
         frames, actions, sources = [], [], []
         skipped = 0
         offset = 0
@@ -147,7 +154,14 @@ class Dataset:
                 data = np.load(meta_path.with_suffix(".npz"))
             except (OSError, json.JSONDecodeError, ValueError):
                 continue
-            f = to_vision(data["frames"], meta.get("format", "gray84"), vision)
+            raw = data["frames"]
+            if radar and meta.get("format") == "color112":
+                if "marks" in data.files:  # paint the same markers the AI will see while training
+                    from .radar import draw, unpack
+                    raw = np.stack([draw(fr, unpack(m), gray=vision != "color112") for fr, m in zip(raw, data["marks"])])
+                else:
+                    no_marks += 1
+            f = to_vision(raw, meta.get("format", "gray84"), vision)
             if f is None:
                 skipped += 1
                 continue
@@ -172,6 +186,8 @@ class Dataset:
             offset += n
         if skipped:
             log(f"({skipped} older black-and-white recording parts can't be used with colour eyes; skipped.)")
+        if no_marks:
+            log(f"({no_marks} older recording parts have no enemy-radar data; used without markers.)")
         if not frames:
             self.n = 0
             return
@@ -202,7 +218,7 @@ def load_dataset(game: str, combos: list[list[str]], vision: str = "gray84"):
 
 
 def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: int = 3000,
-             vision: str = "gray84") -> dict | None:
+             vision: str = "gray84", radar: bool = False) -> dict | None:
     """Teach a fresh PPO model to copy your recordings before it practises on its own.
 
     Gentle on purpose: a too-aggressive study can collapse the network into always pressing your
@@ -214,7 +230,7 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
 
     import torch
 
-    ds = Dataset(game, combos, vision, log)
+    ds = Dataset(game, combos, vision, log, radar)
     if ds.n < 200:
         log("Not enough recordings to learn from yet (need about 15 seconds of play or more).")
         return None
