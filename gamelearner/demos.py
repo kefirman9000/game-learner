@@ -243,7 +243,6 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
     baseline = np.bincount(acts[val]).max() / len(val)   # "always press your most common choice"
     policy = model.policy
     original = copy.deepcopy(policy.state_dict())
-    opt = torch.optim.Adam(policy.parameters(), lr=1e-4)
     batch = 128
     # enough learning steps even for short recordings; early stopping guards against overfitting
     epochs = int(np.clip(max_updates * batch / max(1, len(train)), 3, 60))
@@ -267,37 +266,59 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
         return float((p == acts[idx]).mean()), float(np.bincount(p).max() / len(p)), nll / len(idx)
 
     before, _, _ = evaluate(val)
-    best, best_state, stale = -1.0, None, 0
-    best_loss = float("inf")
-    for ep in range(epochs):
-        policy.set_training_mode(True)
-        rng.shuffle(train)
-        for s in range(0, len(train), batch):
-            b = train[s:s + batch]
-            o = torch.as_tensor(ds.obs(b), device=dev)
-            a = torch.as_tensor(acts[b], device=dev)
-            _, log_prob, entropy = policy.evaluate_actions(o, a)
-            loss = -log_prob.mean() - 0.01 * entropy.mean()
-            opt.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
-            opt.step()
-        acc, one_choice, val_loss = evaluate(val)
-        improving = False
-        if acc > best + 0.005:
-            best, best_state, best_one, improving = acc, copy.deepcopy(policy.state_dict()), one_choice, True
-        # how sure it is of the right answer keeps improving even while its top guess hasn't flipped
-        # yet, so that counts as progress too (stopping on accuracy alone quit just before it clicked)
-        if val_loss < best_loss * 0.995:
-            best_loss, improving = val_loss, True
-        if improving:
-            stale = 0
-        else:
-            stale += 1
-            if stale >= 6 and ep >= 10:
-                break
+    # Rare choices count a bit more, so "always press the most common thing" isn't a comfortable
+    # place to get stuck (the network sometimes sat there for the whole study).
+    counts = np.bincount(acts[train], minlength=int(acts.max()) + 1).astype(np.float64)
+    weight = torch.as_tensor(np.where(counts > 0, np.sqrt(counts.max() / np.maximum(counts, 1)), 0),
+                             dtype=torch.float32, device=dev)
+
+    def attempt(lr, seed):
+        opt = torch.optim.Adam(policy.parameters(), lr=lr)
+        order_rng = np.random.default_rng(seed)
+        best, best_state, best_one, stale, best_loss = -1.0, None, 1.0, 0, float("inf")
+        for ep in range(epochs):
+            policy.set_training_mode(True)
+            order_rng.shuffle(train)
+            for s in range(0, len(train), batch):
+                b = train[s:s + batch]
+                o = torch.as_tensor(ds.obs(b), device=dev)
+                a = torch.as_tensor(acts[b], device=dev)
+                _, log_prob, entropy = policy.evaluate_actions(o, a)
+                w = weight[a]
+                loss = -(w * log_prob).sum() / w.sum() - 0.01 * entropy.mean()
+                opt.zero_grad()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
+                opt.step()
+            acc, one_choice, val_loss = evaluate(val)
+            improving = False
+            if acc > best + 0.005:
+                best, best_state, best_one, improving = acc, copy.deepcopy(policy.state_dict()), one_choice, True
+            # how sure it is of the right answer keeps improving even while its top guess hasn't
+            # flipped yet, so that counts as progress too
+            if val_loss < best_loss * 0.995:
+                best_loss, improving = val_loss, True
+            if improving:
+                stale = 0
+            else:
+                stale += 1
+                if stale >= 6 and ep >= 10:
+                    break
+        return best, best_state, best_one
+
+    def good(b, one):
+        return b > baseline + 0.05 and one < 0.9
+
+    best, best_state, best_one = attempt(1e-4, 0)
+    if best_state is None or not good(best, best_one):
+        # stuck: one more go from the start with bigger steps, keep whichever did better
+        policy.load_state_dict(original)
+        log(f"First pass got stuck ({max(best, 0):.0%}); trying once more with bigger learning steps...")
+        b2, s2, o2 = attempt(3e-4, 1)
+        if s2 is not None and (best_state is None or (good(b2, o2), b2) > (good(best, best_one), best)):
+            best, best_state, best_one = b2, s2, o2
     policy.set_training_mode(False)
-    useful = best_state is not None and best > baseline + 0.05 and best_one < 0.9
+    useful = best_state is not None and good(best, best_one)
     if not useful:
         policy.load_state_dict(original)
         log(f"Studying didn't produce anything better than always pressing your most common buttons "
