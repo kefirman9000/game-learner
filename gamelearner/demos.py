@@ -244,7 +244,8 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
     original = copy.deepcopy(policy.state_dict())
     opt = torch.optim.Adam(policy.parameters(), lr=1e-4)
     batch = 128
-    epochs = int(np.clip(max_updates * batch / max(1, len(train)), 1, 10))
+    # enough learning steps even for short recordings; early stopping guards against overfitting
+    epochs = int(np.clip(max_updates * batch / max(1, len(train)), 3, 60))
     dev = policy.device
     minutes = ds.n * FRAME_SKIP / 3600
     log(f"Studying your recordings: {minutes:.1f} min of play, {ds.n:,} decisions, up to {epochs} passes...")
@@ -281,7 +282,7 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
             best, best_state, stale, best_one = acc, copy.deepcopy(policy.state_dict()), 0, one_choice
         else:
             stale += 1
-            if stale >= 2:
+            if stale >= 4:
                 break
     policy.set_training_mode(False)
     useful = best_state is not None and best > baseline + 0.05 and best_one < 0.9
