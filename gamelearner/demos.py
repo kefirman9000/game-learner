@@ -283,7 +283,8 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
             best, best_state, stale, best_one = acc, copy.deepcopy(policy.state_dict()), 0, one_choice
         else:
             stale += 1
-            if stale >= 4:
+            # patient: progress often stalls for a few passes before it "gets" the screen
+            if stale >= 6 and ep >= 10:
                 break
     policy.set_training_mode(False)
     useful = best_state is not None and best > baseline + 0.05 and best_one < 0.9

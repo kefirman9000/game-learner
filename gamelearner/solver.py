@@ -101,6 +101,12 @@ def search(game: str, state: str | None, combos: list[list[str]], seconds: float
     # a person's habits: favour the choices that head the way the level goes, and hold each one a while
     prefer = recipes.OVERRIDES.get(game, {}).get("solver_prefer")
     bias = [3.0 if prefer and prefer in c else 1.0 for c in combos]
+    moves = []
+    for move in recipes.OVERRIDES.get(game, {}).get("solver_moves", []):
+        try:
+            moves.append([(combos.index(b), lo, hi) for b, lo, hi in move])
+        except ValueError:
+            pass   # a run with different controls: skip that move
     size = _cell_size(game)
     n = len(combos)
     lv.restore(lv.start)
@@ -114,8 +120,13 @@ def search(game: str, state: str | None, combos: list[list[str]], seconds: float
         while time.time() < deadline and solution is None:
             tries += 1
             keys = list(cells)
-            if rng.random() < 0.5:   # the frontier: the furthest few
+            pick = rng.random()
+            if pick < 0.4:     # the frontier: the furthest few
                 keys = sorted(keys, key=lambda k: cells[k][3])[-5:]
+            elif pick < 0.6:   # the highest few near the frontier (climbing onto things; smaller = higher)
+                far = cells[best_key][3]
+                near = [k for k in keys if cells[k][3] >= far - 8 * size] or keys
+                keys = sorted(near, key=lambda k: k[1])[:5]
             weights = [1 / math.sqrt(1 + cells[k][4]) for k in keys]
             key = rng.choices(keys, weights)[0]
             cell = cells[key]
@@ -124,12 +135,21 @@ def search(game: str, state: str | None, combos: list[list[str]], seconds: float
             acts = bytearray(cell[1])
             score = cell[2]
             pending = []          # (decision index, key, state, actions, score, progress)
-            length = rng.randint(20, 120)
+            length = rng.randint(20, 160)
             a, hold = 0, 0
+            plan = []             # a scripted move being played out: [(choice, decisions), ...]
             outcome = "alive"
             for i in range(length):
-                if hold <= 0:
-                    a, hold = rng.choices(range(n), bias)[0], int(rng.expovariate(1 / 6)) + 1
+                if hold <= 0 and plan:
+                    a, hold = plan.pop(0)
+                elif hold <= 0 and moves and rng.random() < 0.15:
+                    plan = [(c, rng.randint(lo, hi)) for c, lo, hi in rng.choice(moves)]
+                    plan = [p for p in plan if p[1] > 0]
+                    a, hold = plan.pop(0)
+                elif hold <= 0:
+                    a = rng.choices(range(n), bias)[0]
+                    # sometimes hold it much longer: run-ups for big running jumps (up to ~3 s)
+                    hold = rng.randint(12, 45) if rng.random() < 0.15 else int(rng.expovariate(1 / 6)) + 1
                 hold -= 1
                 _, r, outcome, info = lv.step(a)
                 acts.append(a)
@@ -143,7 +163,7 @@ def search(game: str, state: str | None, combos: list[list[str]], seconds: float
                 if p is None:
                     continue
                 h = info.get("height")       # climbing counts as somewhere new too
-                k = (int(p // size), int(h // 48) if h is not None else 0)
+                k = (int(p // size), int(h // 24) if h is not None else 0)
                 old = cells.get(k)
                 if old is None or score > old[2] + 1e-6 or (abs(score - old[2]) < 1e-6 and len(acts) < len(old[1])):
                     pending.append((i, k, lv.snapshot(), bytes(acts), score, float(p)))

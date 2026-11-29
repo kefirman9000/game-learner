@@ -36,6 +36,14 @@ OVERRIDES = {
                    ["LEFT"], ["LEFT", "Y"], ["DOWN"], ["Y"]],
         # runs made before that keep their controls (their brains were built for 11 choices)
         "solver_prefer": "RIGHT",   # the solver mostly tries choices that move right (solver.py)
+        # moves a person would try (solver.py): [buttons, fewest, most decisions] in order.
+        # Backing up, then a sprint, then a running (spin) jump: gets onto tall stacks and over gaps.
+        "solver_moves": [
+            [[["LEFT", "Y"], 3, 14], [["RIGHT", "Y"], 8, 22], [["RIGHT", "Y", "B"], 3, 12], [["RIGHT", "Y"], 0, 8]],
+            [[["LEFT", "Y"], 3, 14], [["RIGHT", "Y"], 8, 22], [["RIGHT", "A"], 3, 12], [["RIGHT"], 0, 8]],
+            [[["RIGHT", "Y"], 6, 20], [["RIGHT", "Y", "B"], 6, 14]],
+            [[[], 4, 30], [["RIGHT", "B"], 3, 12]],                    # wait (moving platforms), then hop on
+        ],
         "combos_legacy": [[], ["RIGHT"], ["RIGHT", "Y"], ["RIGHT", "B"], ["RIGHT", "Y", "B"], ["RIGHT", "A"],
                           ["RIGHT", "Y", "A"], ["LEFT"], ["LEFT", "B"], ["B"], ["DOWN"]],
         # "Whole game": the levels stable-retro has starting points for, in the order you'd play them
