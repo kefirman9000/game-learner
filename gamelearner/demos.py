@@ -311,9 +311,11 @@ def pretrain(model, game: str, combos: list[list[str]], log=print, max_updates: 
 
     best, best_state, best_one = attempt(1e-4, 0)
     if best_state is None or not good(best, best_one):
-        # stuck: one more go from the start with bigger steps, keep whichever did better
-        policy.load_state_dict(original)
-        log(f"First pass got stuck ({max(best, 0):.0%}); trying once more with bigger learning steps...")
+        # stuck: one more go from a fresh random start with bigger steps; keep whichever did better
+        for m in policy.modules():
+            if m is not policy and hasattr(m, "reset_parameters"):
+                m.reset_parameters()
+        log(f"First pass got stuck ({max(best, 0):.0%}); trying once more from a fresh start with bigger steps...")
         b2, s2, o2 = attempt(3e-4, 1)
         if s2 is not None and (best_state is None or (good(b2, o2), b2) > (good(best, best_one), best)):
             best, best_state, best_one = b2, s2, o2

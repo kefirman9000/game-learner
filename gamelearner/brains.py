@@ -55,5 +55,10 @@ class ImpalaCNN(BaseFeaturesExtractor):
 
 def policy_kwargs(brain: str) -> dict:
     if brain == "large":
-        return {"features_extractor_class": ImpalaCNN, "features_extractor_kwargs": {"features_dim": 256}}
+        # ortho_init off: the orthogonal sqrt(2)-gain start that suits the 3-layer network makes the
+        # signal grow through each of IMPALA's residual blocks, so some brains started lopsided
+        # (always the same choice) and never recovered. PyTorch's standard start keeps it in range.
+        # Only affects new brains; saved ones load their own weights.
+        return {"features_extractor_class": ImpalaCNN, "features_extractor_kwargs": {"features_dim": 256},
+                "ortho_init": False}
     return {}
