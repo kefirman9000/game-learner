@@ -95,7 +95,14 @@ def make_config(game_query, state=None, reward="auto", n_envs=8, max_steps=4500,
         "target_steps": target_steps,
         "trained_steps": 0,
         "rec": rec_options({"rec": rec or {}}),
+        # the controls it chooses from, saved with the run so later changes never break it
+        "combos": _game_combos(game),
     }
+
+
+def _game_combos(game: str):
+    from . import recipes
+    return recipes.combos(game, games.CUSTOM_DIR / game if games.is_custom(game) else None)
 
 
 def write_status(run: Path, **kw):
@@ -238,7 +245,7 @@ def _study_recordings(run: Path, cfg: dict, model):
         return
     buttons = _json.loads(metas[0].read_text())["buttons"]
     from . import games, recipes
-    combos = recipes.combos(cfg["game"], games.CUSTOM_DIR / cfg["game"] if games.is_custom(cfg["game"]) else None) \
+    combos = recipes.combos_for_run(cfg, games.CUSTOM_DIR / cfg["game"] if games.is_custom(cfg["game"]) else None) \
         or button_combos(buttons, cfg["allow_start"])
     write_status(run, state="studying")
 

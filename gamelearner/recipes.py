@@ -31,8 +31,12 @@ OVERRIDES = {
     # stock data rewards score only and ends at game over; score barely moves in SMW
     "SuperMarioWorld-Snes-v0": {
         "recipe": "mario_world_progress",
+        # 3 of 10 choices jump (the old set had 6 of 11, so an undecided AI hopped constantly)
         "combos": [[], ["RIGHT"], ["RIGHT", "Y"], ["RIGHT", "B"], ["RIGHT", "Y", "B"], ["RIGHT", "A"],
-                   ["RIGHT", "Y", "A"], ["LEFT"], ["LEFT", "B"], ["B"], ["DOWN"]],
+                   ["LEFT"], ["LEFT", "Y"], ["DOWN"], ["Y"]],
+        # runs made before that keep their controls (their brains were built for 11 choices)
+        "combos_legacy": [[], ["RIGHT"], ["RIGHT", "Y"], ["RIGHT", "B"], ["RIGHT", "Y", "B"], ["RIGHT", "A"],
+                          ["RIGHT", "Y", "A"], ["LEFT"], ["LEFT", "B"], ["B"], ["DOWN"]],
         # "Whole game": the levels stable-retro has starting points for, in the order you'd play them
         "campaign": ['YoshiIsland1', 'YoshiIsland2', 'YoshiIsland3', 'YoshiIsland4', 'DonutPlains1', 'DonutPlains2', 'DonutPlains3', 'DonutPlains4', 'DonutPlains5', 'VanillaDome1', 'VanillaDome2', 'VanillaDome3', 'VanillaDome4', 'VanillaDome5', 'Bridges1', 'Bridges2', 'Forest1', 'Forest2', 'Forest3', 'Forest4', 'Forest5', 'ChocolateIsland1', 'ChocolateIsland2', 'ChocolateIsland3'],
     },
@@ -60,6 +64,14 @@ def campaign_for(game: str, game_dir: Path | None) -> list[str]:
     if game in OVERRIDES:
         return OVERRIDES[game].get("campaign", [])
     return _scenario(game_dir).get("game_learner_campaign", [])
+
+
+def combos_for_run(cfg: dict, game_dir: Path | None) -> list[list[str]] | None:
+    """The controls a run was created with (newer runs store them; older runs get what they had)."""
+    if cfg.get("combos"):
+        return cfg["combos"]
+    legacy = OVERRIDES.get(cfg.get("game"), {}).get("combos_legacy")
+    return legacy or combos(cfg.get("game"), game_dir)
 
 
 def recipe_for(game: str, game_dir: Path | None) -> str | None:
@@ -229,6 +241,7 @@ class MarioWorldProgress(gym.Wrapper):
     - a small cost every frame, so standing around never pays
     - 25 for dying (the attempt ends there)
     - 5 for getting hit (losing a power-up), + 5 for grabbing a mushroom, flower or feather
+    - 0.25 for each jump (takeoff), so hopping for no reason costs a little
     + 2 for defeating an enemy (stomp, spin jump, fireball, shell...), more for chains; a little
       for coins (from the in-game score: 0.1 per 10 points, at most 5 at once)
     The attempt also ends 15 seconds after the last new progress.
@@ -237,6 +250,7 @@ class MarioWorldProgress(gym.Wrapper):
     TIME_COST = 0.002          # per frame
     PATIENCE = 15 * 60         # frames
     PACE_UNIT = 128            # race the ghost every 128 pixels (8 tiles)
+    JUMP_COST = 0.25
 
     def _mem(self, addr, kind="|u1"):
         return int(self.env.unwrapped.data.memory.extract(addr, kind))
@@ -251,6 +265,7 @@ class MarioWorldProgress(gym.Wrapper):
         self.done_flag = False
         self.powerup = self._mem(0x7E0019)        # 0 small, 1 big, 2 cape, 3 fire
         self.score = self._score()
+        self.air = self._mem(0x7E0072)            # 0 on the ground, 11 rising from a jump, 36 falling
         return obs, info
 
     def _score(self):
@@ -266,6 +281,10 @@ class MarioWorldProgress(gym.Wrapper):
             self.since_best = 0
         else:
             self.since_best += 1
+        air = self._mem(0x7E0072)
+        if self.air == 0 and air == 11:           # took off
+            r -= self.JUMP_COST
+        self.air = air
         sc = self._score()
         if sc > self.score and not self.done_flag:   # enemies defeated, coins (not the goal tally)
             r += min(5.0, 0.1 * (sc - self.score))

@@ -306,7 +306,7 @@ def build_env(cfg: dict, rank: int = 0, log_path: str | None = None, step_offset
         from .campaign import Campaign
         env = Campaign(env, cfg, Path(log_path).parent.parent if log_path else None, rank)
     env = FrameTap(env)
-    env = ButtonCombos(env, allow_start=cfg["allow_start"], combos=recipes.combos(cfg["game"], game_dir))
+    env = ButtonCombos(env, allow_start=cfg["allow_start"], combos=recipes.combos_for_run(cfg, game_dir))
     env = FrameSkip(env, n=cfg.get("frame_skip", 4))
     mode = cfg["reward"]
     if mode in ("game", "both"):
