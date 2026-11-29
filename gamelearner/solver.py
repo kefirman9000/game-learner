@@ -93,10 +93,40 @@ class Level:
             pass
 
 
+class LiveView:
+    """Shows what the search is trying on the run's live view (the same place training shows the
+    game, so it also appears in Go live): a few screens a second, plus a line saying how far it got.
+    The search runs much faster than real time and keeps jumping back to save points, so it looks
+    like a fast-forward of many attempts."""
+
+    GAP = 0.12
+
+    def __init__(self, run_dir: str | None, level: str):
+        import re
+        self.dir = Path(run_dir) if run_dir else None
+        self.level = re.sub(r"(?<=[a-z])(?=[A-Z0-9])", " ", level)   # YoshiIsland1 -> Yoshi Island 1
+        self.last = 0.0
+
+    def show(self, frame, furthest, tries, buttons, solved=False):
+        if self.dir is None or time.time() - self.last < self.GAP:
+            return
+        self.last = time.time()
+        try:
+            from .recorder import _atomic_jpeg, _atomic_json
+            _atomic_jpeg(str(self.dir / "live.jpg"), frame)
+            note = (f"Solver found a route through {self.level}!" if solved else
+                    f"Solver exploring {self.level} · furthest {furthest:,.0f} · try {tries:,}")
+            _atomic_json(str(self.dir / "live.json"), {"score": round(furthest), "action": buttons,
+                                                       "note": note, "solving": True, "t": time.time()})
+        except Exception:
+            self.dir = None   # never let the picture slow down or break the search
+
+
 def search(game: str, state: str | None, combos: list[list[str]], seconds: float, seed: int = 0,
-           max_decisions: int = 6000) -> dict:
+           max_decisions: int = 6000, live_dir: str | None = None) -> dict:
     """Search for a way to the goal. Returns {"solved", "actions", "progress", "tries"}."""
     rng = random.Random(seed)
+    view = LiveView(live_dir, state or "the level")
     lv = Level(game, state, combos)
     # a person's habits: favour the choices that head the way the level goes, and hold each one a while
     prefer = recipes.OVERRIDES.get(game, {}).get("solver_prefer")
@@ -151,9 +181,13 @@ def search(game: str, state: str | None, combos: list[list[str]], seconds: float
                     # sometimes hold it much longer: run-ups for big running jumps (up to ~3 s)
                     hold = rng.randint(12, 45) if rng.random() < 0.15 else int(rng.expovariate(1 / 6)) + 1
                 hold -= 1
-                _, r, outcome, info = lv.step(a)
+                frame, r, outcome, info = lv.step(a)
                 acts.append(a)
                 score += r
+                if live_dir:
+                    far = cells[best_key][3]
+                    view.show(frame, far if far > float("-inf") else 0, tries,
+                              "+".join(combos[a]) or "nothing", solved=outcome == "goal")
                 if outcome == "goal":
                     solution = bytes(acts)
                     break
@@ -312,7 +346,9 @@ def solve_run(run: Path, cfg: dict, log=print, status=None) -> dict:
             if status:
                 status(level=name)
             log(f"Solver: searching **{name}** for a way to the goal ({budget / 60:.0f} min, {workers} workers)...")
-            jobs = [(game, level, combos, budget, seed) for seed in range(workers)]
+            # the first worker shows what it's trying on the run's live view
+            jobs = [(game, level, combos, budget, seed, 6000, str(run) if seed == 0 else None)
+                    for seed in range(workers)]
             with mp.get_context("spawn").Pool(workers) as pool:
                 results = pool.map(_search_worker, jobs)
             wins = [r for r in results if r["solved"]]

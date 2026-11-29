@@ -264,7 +264,8 @@ class Broadcaster:
                     if img is not None:
                         self._game_frame = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
                     lj = json.loads((self.run_dir / "live.json").read_text())
-                    self._side.update(score=lj.get("score"), action=lj.get("action"), screens=lj.get("screens"))
+                    self._side.update(score=lj.get("score"), action=lj.get("action"), screens=lj.get("screens"),
+                                      solving=bool(lj.get("solving")) and time.time() - lj.get("t", 0) < 5)
                 except (OSError, json.JSONDecodeError, cv2.error):
                     pass
                 if time.time() - last_stats > 5:
@@ -370,7 +371,7 @@ class Broadcaster:
             _text(img, "Waiting for the game...", (int(gw / 2 - 150 * k), H // 2), 0.9 * k, INK2)
         if self.cfg.get("badge", True):
             _pill(img, int(20 * k), int(20 * k), "LIVE", RED, k)
-            label = "AI TRAINING" if self.cfg.get("source") == "training" else \
+            label = ("AI SOLVING" if self._side.get("solving") else "AI TRAINING") if self.cfg.get("source") == "training" else \
                 ("YOU PLAYING" if self._side.get("mode") == "play" else "AI PLAYING")
             _pill(img, int(92 * k), int(20 * k), label, (60, 62, 68), k)
         if panel:
@@ -387,6 +388,7 @@ class Broadcaster:
         _text(img, title[:28], (x, y), 0.95 * k, INK, 2)
         y += int(30 * k)
         sub = self.cfg.get("subtitle") or ("Playing it myself" if side.get("mode") == "play"
+                                           else "Searching for a way through" if side.get("solving")
                                            else "An AI teaching itself to play")
         _text(img, sub[:40], (x, y), 0.5 * k, INK2)
         y += int(42 * k)
@@ -398,7 +400,7 @@ class Broadcaster:
         if side.get("attempt") is not None:
             rows.append(("Attempt", str(side["attempt"])))
         if side.get("score") is not None:
-            rows.append(("Score right now", f"{side['score']:g}"))
+            rows.append(("Furthest reached" if side.get("solving") else "Score right now", f"{side['score']:g}"))
         if side.get("screens"):
             rows.append(("New screens found", str(side["screens"])))
         if side.get("best") is not None:

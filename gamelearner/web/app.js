@@ -536,7 +536,8 @@ pages.dashboard = async (runName) => {
   const loadLive = async () => {
     if (!liveOn) return;
     const l = await api.get(`/api/runs/${runName}/live.json`).catch(() => ({}));
-    if (l.t) $('#liveHud').innerHTML = `<span>score <b>${fmt(l.score)}</b></span><span>pressing <b>${esc(l.action)}</b></span>${l.screens ? `<span>new screens <b>${l.screens}</b></span>` : ''}`;
+    if (l.t && l.note) $('#liveHud').innerHTML = `<span><b>${esc(l.note)}</b></span><span>pressing <b>${esc(l.action)}</b></span>`;
+    else if (l.t) $('#liveHud').innerHTML = `<span>score <b>${fmt(l.score)}</b></span><span>pressing <b>${esc(l.action)}</b></span>${l.screens ? `<span>new screens <b>${l.screens}</b></span>` : ''}`;
   };
   await loadSummary(); await loadCharts();
   every(3000, () => loadSummary().catch(() => {}));
